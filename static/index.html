@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhotoBox · 本地AI相册</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--ink:#1c2330;--sub:#6b7280;--accent:#2563eb;--radius:12px;--side:200px}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:"Segoe UI","Microsoft YaHei",sans-serif;display:flex;min-height:100vh}
+aside{width:var(--side);background:var(--card);border-right:1px solid #e5e7eb;padding:16px 10px;flex-shrink:0;display:flex;flex-direction:column;gap:2px}
+.logo{font-size:18px;font-weight:700;padding:2px 12px 14px}
+.logo span{color:var(--accent)}
+.sec{font-size:11px;color:#9ca3af;padding:10px 12px 4px;letter-spacing:.05em}
+.nav{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;cursor:pointer;font-size:14px;color:#374151}
+.nav:hover{background:#f3f4f6}
+.nav.active{background:#e8effd;color:var(--accent);font-weight:600}
+.nav .ic{width:18px;text-align:center}
+.nav .n{margin-left:auto;font-size:11px;color:var(--sub)}
+#main{flex:1;min-width:0;padding:20px 26px}
+#topbar{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+#title{font-size:20px;font-weight:700}
+#statusBar{font-size:12px;color:var(--sub);margin-left:auto;text-align:right;line-height:1.5}
+#statusBar b{color:var(--accent)}
+#search{padding:8px 14px;border:1px solid #d1d5db;border-radius:10px;font-size:13px;outline:none;width:230px}
+#search:focus{border-color:var(--accent)}
+.day{margin:18px 0 8px;font-size:14px;font-weight:600;color:#374151}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+.card{position:relative;background:var(--card);border-radius:var(--radius);overflow:hidden;cursor:pointer;aspect-ratio:1;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.card img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .15s}
+.card:hover img{transform:scale(1.03)}
+.badge{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;padding:2px 7px;border-radius:99px}
+.star{position:absolute;left:6px;top:6px;font-size:15px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
+.tagchip{position:absolute;left:6px;bottom:6px;background:rgba(37,99,235,.75);color:#fff;font-size:10px;padding:2px 7px;border-radius:99px}
+.glist{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
+.gcard{background:var(--card);border-radius:var(--radius);overflow:hidden;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.gcard .ph{height:110px;background:#eef1f5;display:flex;align-items:center;justify-content:center;font-size:38px}
+.gcard .lb{padding:10px 12px}
+.gcard .lb b{font-size:14px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gcard .lb i{font-style:normal;font-size:12px;color:var(--sub)}
+#peopleGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:14px}
+.person{background:var(--card);border-radius:var(--radius);padding:12px;text-align:center;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.person img{width:96px;height:96px;border-radius:50%;object-fit:cover;cursor:pointer}
+.person .nm{margin-top:8px;font-size:14px;font-weight:600}
+.person .ct{font-size:12px;color:var(--sub)}
+.person input{width:100%;margin-top:6px;padding:4px 8px;border:1px solid #d1d5db;border-radius:8px;font-size:13px;display:none}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px}
+.chip{background:var(--card);border:1px solid #e5e7eb;border-radius:99px;padding:7px 16px;font-size:13px;cursor:pointer;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.chip:hover{border-color:var(--accent);color:var(--accent)}
+.dupgroup{background:var(--card);border-radius:var(--radius);padding:14px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.dupgroup h3{font-size:13px;margin-bottom:10px;color:#374151}
+.dupgroup h3 small{color:var(--sub);font-weight:400}
+.duprow{display:flex;gap:12px;flex-wrap:wrap}
+.dupitem{width:150px;position:relative}
+.dupitem img{width:150px;height:150px;object-fit:cover;border-radius:8px;cursor:pointer;border:3px solid transparent}
+.dupitem.keep img{border-color:#16a34a}
+.dupitem .rp{display:block;text-align:center;margin-top:6px;font-size:12px}
+.trrow{display:flex;align-items:center;gap:14px;background:var(--card);border-radius:var(--radius);padding:10px 14px;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.06);font-size:13px}
+.trrow img{width:56px;height:56px;object-fit:cover;border-radius:8px;background:#eef1f5}
+.panel{background:var(--card);border-radius:var(--radius);padding:18px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.panel h3{font-size:15px;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;font-size:13px}
+.row label{color:var(--sub);min-width:90px}
+.row input[type=text]{flex:1;min-width:200px;padding:7px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:13px}
+.btn{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:8px 16px;cursor:pointer;font-size:13px}
+.btn.red{background:#dc2626}
+.btn.ghost{background:#e5e7eb;color:var(--ink)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.bar{height:8px;background:#e5e7eb;border-radius:99px;overflow:hidden;flex:1}
+.bar>div{height:100%;background:var(--accent);width:0%;transition:width .3s}
+#uploadZone{border:2px dashed #cbd5e1;border-radius:var(--radius);padding:50px;text-align:center;color:var(--sub);cursor:pointer}
+#uploadZone.drag{border-color:var(--accent);background:#f0f6ff}
+#map{height:520px;border-radius:var(--radius);overflow:hidden;position:relative;background:#e8eaed;cursor:grab}
+#map:active{cursor:grabbing}
+#map .tiles{position:absolute;inset:0}
+#map img.t{position:absolute;width:256px;height:256px;user-select:none;pointer-events:none}
+.pin{position:absolute;transform:translate(-50%,-100%);font-size:22px;cursor:pointer;filter:drop-shadow(0 2px 3px rgba(0,0,0,.4));z-index:5}
+/* lightbox */
+#lb{position:fixed;inset:0;background:rgba(10,12,16,.94);display:none;z-index:50;flex-direction:column}
+#lb.on{display:flex}
+#lbMedia{flex:1;display:flex;align-items:center;justify-content:center;min-height:0}
+#lbMedia img,#lbMedia video{max-width:100%;max-height:100%;object-fit:contain}
+#lbBar{display:flex;align-items:center;gap:12px;padding:10px 18px;color:#d1d5db;font-size:13px}
+#lbBar button{background:none;border:1px solid #4b5563;color:#d1d5db;border-radius:8px;padding:6px 12px;cursor:pointer;font-size:13px}
+#lbMeta{color:#9ca3af}
+.empty{color:var(--sub);text-align:center;padding:60px 0;font-size:14px}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 22px;border-radius:99px;font-size:13px;z-index:99;display:none}
+</style>
+</head>
+<body>
+<aside>
+  <div class="logo">Photo<span>Box</span></div>
+  <div class="sec">照片</div>
+  <div class="nav active" data-view="timeline"><span class="ic">🖼️</span>图库</div>
+  <div class="nav" data-view="recent"><span class="ic">🕒</span>最近添加</div>
+  <div class="nav" data-view="favorites"><span class="ic">⭐</span>收藏<span class="n" id="favN"></span></div>
+  <div class="nav" data-view="ontheday"><span class="ic">📅</span>那年今日</div>
+  <div class="sec">整理</div>
+  <div class="nav" data-view="people"><span class="ic">👤</span>人物<span class="n" id="pplN"></span></div>
+  <div class="nav" data-view="tags"><span class="ic">🏷️</span>智能标签</div>
+  <div class="nav" data-view="places"><span class="ic">📍</span>地图</div>
+  <div class="nav" data-view="albums"><span class="ic">📚</span>相册<span class="n" id="albN"></span></div>
+  <div class="nav" data-view="folders"><span class="ic">📁</span>文件夹</div>
+  <div class="nav" data-view="types"><span class="ic">🗂️</span>媒体类型</div>
+  <div class="sec">工具</div>
+  <div class="nav" data-view="dups"><span class="ic">🔍</span>查重合并</div>
+  <div class="nav" data-view="trash"><span class="ic">🗑️</span>回收站<span class="n" id="trashN"></span></div>
+  <div class="nav" data-view="upload"><span class="ic">📲</span>手机备份</div>
+  <div class="nav" data-view="settings"><span class="ic">⚙️</span>设置</div>
+  <div style="flex:1"></div>
+  <div style="text-align:center;font-size:11px;color:#9ca3af;padding:6px 0">PhotoBox <span id="ver"></span></div>
+</aside>
+
+<div id="main">
+  <div id="topbar">
+    <div id="title">图库</div>
+    <input id="search" placeholder="搜文件/日期/相机，或中文语义搜索…">
+    <div id="statusBar"></div>
+  </div>
+  <div id="content"></div>
+</div>
+
+<div id="lb">
+  <div id="lbMedia"></div>
+  <div id="lbBar">
+    <button id="lbStar" title="收藏">☆</button>
+    <span id="lbMeta"></span>
+    <span style="flex:1"></span>
+    <select id="lbAlbum" style="background:#1f2937;color:#d1d5db;border:1px solid #4b5563;border-radius:8px;padding:6px;font-size:13px"></select>
+    <input id="lbTag" placeholder="＋标签，回车" style="background:#1f2937;color:#d1d5db;border:1px solid #4b5563;border-radius:8px;padding:6px;font-size:13px;width:110px">
+    <button id="lbSlide">▶ 幻灯片</button>
+    <button id="lbPrev">←</button>
+    <button id="lbNext">→</button>
+    <button id="lbClose">关闭 (Esc)</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+let view='timeline', items=[], cur=-1, curPhoto=null, slideTimer=null, _lbList=null;
+let albumsCache=[];
+
+async function api(p, opt){ const r=await fetch(p, opt); if(!r.ok) throw new Error(await r.text()); return r.json(); }
+function fmtDate(t){ return t ? t.slice(0,10) : '未知日期'; }
+function esc(s){ return (s||'').replace(/[<>&"]/g, c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c])); }
+function baseName(p){ return p.split(/[\\\\/]/).pop(); }
+function toast(m){ const t=$('#toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',2600); }
+function fmtDur(s){ if(!s) return ''; const m=Math.floor(s/60), ss=Math.round(s%60); return m?`${m}:${String(ss).padStart(2,'0')}`:`0:${String(ss).padStart(2,'0')}`; }
+
+/* ---- 状态 ---- */
+let scanTimer=null;
+async function pollStatus(){
+  try{
+    const s = await api('/api/status');
+    const scan = s.scanning;
+    let txt = scan.scanning ? `⏳ 扫描中 ${scan.progress}` : (scan.progress ? `上次扫描：${scan.progress}` : '尚未扫描');
+    if(s.reembedding) txt = '⏳ 正在计算语义向量…';
+    $('#statusBar').innerHTML = `${txt}<br><b>${s.photos}</b> 张 · <b>${s.people}</b> 人 · <b>${s.sem_indexed}</b> 已建语义索引`;
+    $('#pplN').textContent = s.people || '';
+    $('#albN').textContent = s.albums || '';
+    $('#trashN').textContent = s.trash || '';
+    $('#ver').textContent = 'v' + (s.version || '');
+    if((scan.scanning||s.reembedding) && !scanTimer) scanTimer = setTimeout(()=>{scanTimer=null;refresh();pollStatus();}, 3000);
+  }catch(e){}
+}
+
+/* ---- 渲染 ---- */
+function setTitle(t){ $('#title').textContent = t; }
+function cardHtml(p,i){
+  const b = p.is_video ? `<span class="badge">🎬 ${fmtDur(p.duration)}</span>` : (p.face_count?`<span class="badge">👤${p.face_count}</span>`:'');
+  const tags = (p.tags&&p.tags.length)?`<span class="tagchip">${esc(p.tags[0])}</span>`:'';
+  return `<div class="card" onclick="openLb(${i})">
+    <img loading="lazy" src="/media/thumb/${p.id}" alt="">
+    ${p.favorite?'<span class="star">⭐</span>':''}${b}${tags}</div>`;
+}
+function gridHtml(list){
+  if(!list||!list.length) return '<div class="empty">没有内容。</div>';
+  let html='', lastDay='';
+  for(let i=0;i<list.length;i++){
+    const p=list[i], day=fmtDate(p.taken_at);
+    if(view!=='recent' && day!==lastDay){ html+=`<div class="day">${esc(day)}</div><div class="grid">`; lastDay=day; }
+    if(view==='recent' && i===0) html+='<div class="grid">';
+    html+=cardHtml(p,i);
+  }
+  return html+'</div>';
+}
+
+function setList(list){ items=list; }
+
+async function render(){
+  const C=$('#content');
+  if(['timeline','recent','favorites','search'].includes(view)){
+    setTitle(view==='recent'?'最近添加':view==='favorites'?'收藏':view==='search'?'搜索结果':'图库');
+    C.innerHTML=gridHtml(items); return;
+  }
+  if(view==='ontheday'){
+    setTitle('那年今日');
+    items=await api('/api/ontheday');
+    C.innerHTML = items.length
+      ? `<div class="day">${new Date().getMonth()+1} 月 ${new Date().getDate()} 日 · 往年的今天（${items.length} 张）</div>`+gridHtml(items)
+      : '<div class="empty">往年这一天没有照片。拍一点什么吧 📷</div>';
+    return;
+  }
+  if(view==='people'){
+    setTitle('人物');
+    const ps=await api('/api/people');
+    C.innerHTML = ps.length ? `<div id="peopleGrid">`+ps.map(p=>`
+      <div class="person">
+        <img loading="lazy" src="/media/face/${p.rep_face_id}" onclick="filterGrid('person',${p.id},'人物')">
+        <div class="nm">${esc(p.name)||`人物 #${p.id}`}</div>
+        <div class="ct">${p.photo_count} 张</div>
+        <input placeholder="名字，回车保存" value="${esc(p.name)||''}" onkeydown="if(event.key==='Enter')saveName(${p.id},this)">
+        <button class="btn ghost" style="margin-top:6px;padding:4px 10px" onclick="this.previousElementSibling.style.display='block';this.previousElementSibling.focus()">改名</button>
+      </div>`).join('')+'</div>' : '<div class="empty">扫描完成后会自动聚类人脸。</div>';
+    return;
+  }
+  if(view==='tags'){
+    setTitle('智能标签');
+    const ts=await api('/api/tags');
+    if(!ts.length){ C.innerHTML='<div class="empty">暂无标签。安装语义模型后，扫描会自动给照片打上场景标签（设置 → 语义模型 → 安装）。</div>'; return; }
+    C.innerHTML = `<div class="chips">`+ts.map(t=>`<span class="chip" onclick="filterGrid('tag','${esc(t.tag)}','标签')">${esc(t.tag)} <b>${t.count}</b></span>`).join('')+`</div>`;
+    return;
+  }
+  if(view==='albums'){
+    setTitle('相册');
+    albumsCache=await api('/api/albums');
+    C.innerHTML = `<div class="chips"><span class="chip" onclick="createAlbum()">＋ 新建相册</span></div>` +
+      (albumsCache.length? `<div class="glist">`+albumsCache.map(a=>`
+        <div class="gcard" onclick="filterGrid('album',${a.id},'相册')">
+          <div class="ph">📚</div>
+          <div class="lb"><b>${esc(a.name)}</b><i>${a.photo_count} 张 · <span onclick="event.stopPropagation();deleteAlbum(${a.id})" style="color:#dc2626;cursor:pointer">删除</span></i></div>
+        </div>`).join('')+'</div>' : '<div class="empty">还没有相册。大图页面可以把照片加入相册。</div>');
+    return;
+  }
+  if(view==='folders'){
+    setTitle('文件夹');
+    const gs=await api('/api/folders');
+    C.innerHTML = gs.length?`<div class="glist">`+gs.map(g=>`
+      <div class="gcard" onclick="filterGrid('folder','${esc(g.folder).replace(/'/g,"\\'")}','文件夹')">
+        <div class="ph">📁</div><div class="lb"><b title="${esc(g.folder)}">${esc(baseName(g.folder))}</b><i>${g.count} 项</i></div>
+      </div>`).join('')+'</div>':'<div class="empty">还没有照片。</div>';
+    return;
+  }
+  if(view==='types'){
+    setTitle('媒体类型');
+    const gs=await api('/api/types');
+    const icon=e=>({jpg:'🖼️',jpeg:'🖼️',png:'🎨',webp:'🌐',heic:'📱',heif:'📱',bmp:'🖼️',tif:'📄',tiff:'📄',mp4:'🎬',mov:'🎬',avi:'🎬',mkv:'🎬',webm:'🎬'}[e]||'🖼️');
+    C.innerHTML=`<div class="glist">`+gs.map(g=>`
+      <div class="gcard" onclick="filterGrid('type','${g.type}','媒体类型')">
+        <div class="ph">${icon(g.type)}</div><div class="lb"><b>.${esc(g.type)}${g.is_video?'（视频）':''}</b><i>${g.count} 项</i></div>
+      </div>`).join('')+'</div>';
+    return;
+  }
+  if(view==='places'){ setTitle('地图'); renderMap(); return; }
+  if(view==='dups'){
+    setTitle('查重合并');
+    const d=await api('/api/duplicates?threshold=6');
+    const gHtml=(g,kind,idx)=>{
+      return `<div class="dupgroup"><h3>${kind==='exact'?'🟢 完全相同':'🟡 相似'} <small>${g.items.length} 项 · ${esc(baseName(g.items[0].path))} 等</small></h3>
+        <div class="duprow">${g.items.map((p,j)=>`
+          <div class="dupitem ${j===0?'keep':''}">
+            <img loading="lazy" src="/media/thumb/${p.id}" onclick="openDupList(${idx},'${kind}',${p.id})">
+            <label class="rp"><input type="radio" name="keep-${kind}-${idx}" value="${p.id}" ${j===0?'checked':''}>保留这张</label>
+            <span class="rp" style="color:var(--sub)">${esc(baseName(p.path))}</span>
+          </div>`).join('')}</div>
+        <button class="btn" style="margin-top:10px" onclick="mergeGroup('${kind}',${idx})">合并（其余移入回收站，可还原）</button></div>`;
+    };
+    window._dups=d;
+    const total=d.exact.length+d.similar.length;
+    C.innerHTML = total ? d.exact.map((g,i)=>gHtml(g,'exact',i)).join('')+d.similar.map((g,i)=>gHtml(g,'similar',i)).join('') : '<div class="empty">未发现相同或相似内容 🎉</div>';
+    return;
+  }
+  if(view==='trash'){
+    setTitle('回收站');
+    const ts=await api('/api/trash');
+    C.innerHTML = ts.length? ts.map(t=>{
+      const name=baseName(t.orig_path);
+      return `<div class="trrow">
+        <div style="width:56px;height:56px;border-radius:8px;background:#eef1f5;display:flex;align-items:center;justify-content:center">📄</div>
+        <div style="flex:1;min-width:0"><b>${esc(name)}</b><br><span style="color:var(--sub);font-size:12px">原位置 ${esc(t.orig_path)} · 删除于 ${esc(t.trashed_at)}</span></div>
+        <button class="btn ghost" onclick="restoreTrash(${t.id})">还原</button>
+        <button class="btn red" onclick="purgeTrash(${t.id})">彻底删除</button>
+      </div>`;
+    }).join('') + `<div class="empty" style="padding:16px">回收站位于照片库下的「PhotoBox-回收站」文件夹。</div>`
+      : '<div class="empty">回收站是空的。</div>';
+    return;
+  }
+  if(view==='upload'){
+    setTitle('手机备份');
+    const s=await api('/api/settings');
+    const lanHint = s.lan_bind ? `手机与电脑连同一 WiFi，浏览器打开 <b>http://&lt;电脑IP&gt;:${s.port||8686}</b> 即可上传`
+      : `先到「设置」开启局域网访问并重启，然后手机浏览器访问电脑 IP`;
+    C.innerHTML=`<div class="panel"><h3>上传到照片库（PhotoBox-手机上传）</h3>
+      <p style="font-size:13px;color:var(--sub);margin-bottom:14px">${lanHint}</p>
+      <div id="uploadZone">点击选择文件，或把照片/视频拖到这里<br><small>支持多选，自动扫描入库</small></div>
+      <input id="uploadInput" type="file" multiple accept="image/*,video/*" style="display:none">
+    </div>`;
+    const z=$('#uploadZone'), inp=$('#uploadInput');
+    z.onclick=()=>inp.click();
+    inp.onchange=()=>uploadFiles(inp.files);
+    z.ondragover=e=>{e.preventDefault();z.classList.add('drag');};
+    z.ondragleave=()=>z.classList.remove('drag');
+    z.ondrop=e=>{e.preventDefault();z.classList.remove('drag');uploadFiles(e.dataTransfer.files);};
+    return;
+  }
+  if(view==='settings'){ setTitle('设置'); renderSettings(); return; }
+}
+
+/* ---- 地图（高德瓦片，WGS84→GCJ02 纠偏） ---- */
+function wgs2gcj(lat,lon){
+  if(lon<72.004||lon>137.8347||lat<0.8293||lat>55.8271) return [lat,lon];
+  const a=6378245.0, ee=0.00669342162296594323;
+  const radlat=lat/180*Math.PI, magic=Math.sin(radlat);
+  let dLat=20*Math.sin(18*Math.PI*lon)/3*Math.sqrt(0.2+20*(1-magic*magic))/3*2*Math.PI/180;
+  let dLon=20*Math.sin(9*Math.PI*lon)/3*Math.sqrt(0.2+20*(1-magic*magic))/3*2*Math.PI/180;
+  dLat += 20*Math.sin(6*Math.PI*lon)/3*2*Math.PI/180; dLon += 20*Math.cos(6*Math.PI*lat+Math.PI/180)/3*2*Math.PI/180;
+  dLat += 20*Math.sin(2*Math.PI*lat)/3*2*Math.PI/180; dLon += 20*Math.cos(2*Math.PI*lon)/3*2*Math.PI/180;
+  const radlon=lon/180*Math.PI, sq=Math.sqrt(1-ee*magic*magic);
+  const dLat2=(dLat*180)/(a*(1-ee)/(sq*sq)*Math.cos(radlon)*Math.PI);
+  const dLon2=(dLon*180)/(a/sq*Math.cos(radlon)*Math.PI);
+  return [lat+dLat2, lon+dLon2];
+}
+let mapState=null;
+async function renderMap(){
+  const C=$('#content');
+  const gs=await api('/api/places');
+  if(!gs.length){ C.innerHTML='<div class="empty">照片没有 GPS 信息（截图或关闭定位拍摄的内容不含地点）。</div>'; return; }
+  C.innerHTML=`<div id="map"><div class="tiles"></div></div><div style="margin-top:10px;font-size:13px;color:var(--sub)">${gs.reduce((s,g)=>s+g.count,0)} 个位置点 · 拖动浏览，点击 📍 查看该处照片</div>`;
+  const el=$('#map');
+  mapState={z:3, cx:0.5, cy:0.5, el, gs:[]};
+  // 收集所有点（GCJ02）
+  const pts=[];
+  gs.forEach(g=>g.points.forEach(p=>{
+    const [la,lo]=wgs2gcj(p.lat,p.lon);
+    pts.push({id:p.id, lat:la, lon:lo});
+  }));
+  mapState.gs=pts;
+  const n=Math.pow(2,mapState.z);
+  // 初始中心：点的平均位置
+  if(pts.length){
+    const la=pts.reduce((s,p)=>s+p.lat,0)/pts.length, lo=pts.reduce((s,p)=>s+p.lon,0)/pts.length;
+    mapState.cx=(lo+180)/360;
+    const sr=Math.sin(la*Math.PI/180);
+    mapState.cy=0.5-Math.log((1+sr)/(1-sr))/(4*Math.PI);
+    mapState.z=Math.min(12, Math.max(3, Math.round(Math.log2(360/(Math.max(0.05, (Math.max(...pts.map(p=>p.lon))-Math.min(...pts.map(p=>p.lon)))))))));
+  }
+  drawMap();
+  el.onmousedown=mapDrag; el.onwheel=mapWheel;
+}
+function lon2x(lon,z){ return (lon+180)/360*Math.pow(2,z); }
+function lat2y(lat,z){ const s=Math.sin(lat*Math.PI/180); return 0.5-Math.log((1+s)/(1-s))/(4*Math.PI)*Math.pow(2,z); }
+function drawMap(){
+  const {z,cx,cy,el,gs}=mapState; const W=el.clientWidth,H=el.clientHeight;
+  const tl=document.createElement('div'); tl.className='tiles'; el.innerHTML=''; el.appendChild(tl);
+  const xc=cx*W, yc=cy*H;
+  const n=Math.pow(2,z);
+  const tx0=Math.floor((cx*W-0)/256), tx1=Math.ceil((cx*W+W)/256);
+  const ty0=Math.floor((cy*H-H)/256), ty1=Math.ceil((cy*H+H)/256);
+  for(let tx=Math.floor(cx*W/256); tx*256 < cx*W+W+256; tx++){
+    for(let ty=Math.floor((cy*H-H)/256); ty*256 < cy*H+H+256; ty++){
+      const x=tx, y=ty;
+      if(y<0||y>=n) continue;
+      const wx=((x%n)+n)%n;
+      const img=document.createElement('img'); img.className='t';
+      img.src=`https://webrd0${(Math.abs(wx)%4)+1}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${wx}&y=${y}&z=${z}`;
+      img.style.left=(x*256-xc)+'px'; img.style.top=(y*256-yc)+'px';
+      tl.appendChild(img);
+    }
+  }
+  gs.forEach(p=>{
+    const px=lon2x(p.lon,z)*256-xc, py=lat2y(p.lat,z)*256-yc;
+    if(px<-20||px>W+20||py<-20||py>H+20) return;
+    const pin=document.createElement('div'); pin.className='pin'; pin.textContent='📍';
+    pin.style.left=px+'px'; pin.style.top=py+'px';
+    pin.onclick=()=>{ openPinPhotos(p.lat,p.lon); };
+    el.appendChild(pin);
+  });
+}
+function mapDrag(e){
+  const el=mapState.el, sx=e.clientX, sy=e.clientY, cx0=mapState.cx, cy0=mapState.cy;
+  const mv=ev=>{
+    mapState.cx=cx0+(sx-ev.clientX)/el.clientWidth;
+    mapState.cy=cy0+(sy-ev.clientY)/el.clientHeight;
+    drawMap();
+  };
+  const up=()=>{document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);};
+  document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up);
+}
+function mapWheel(e){
+  e.preventDefault();
+  const d=e.deltaY>0?-1:1;
+  mapState.z=Math.min(18,Math.max(3,mapState.z+d));
+  drawMap();
+}
+async function openPinPhotos(lat,lon){
+  const all=await api('/api/photos?limit=3000');
+  const pts=(await api('/api/places')).flatMap(g=>g.points);
+  const ids=new Set(pts.filter(p=>Math.abs(p.lat-lat)<0.0005&&Math.abs(p.lon-lon)<0.0005).map(p=>p.id));
+  filterGrid('ids',[...ids],'地点照片');
+}
+
+/* ---- 过滤视图 ---- */
+async function filterGrid(kind,val,title){
+  let url;
+  if(kind==='person') url=`/api/photos?person=${val}&limit=500`;
+  else if(kind==='folder') url=`/api/photos?folder=${encodeURIComponent(val)}&limit=500`;
+  else if(kind==='type') url=`/api/photos?type=${encodeURIComponent(val)}&limit=500`;
+  else if(kind==='tag') url=`/api/photos?tag=${encodeURIComponent(val)}&limit=500`;
+  else if(kind==='album') url=`/api/photos?album=${val}&limit=500`;
+  else if(kind==='video') url=`/api/photos?video=${val}&limit=500`;
+  else if(kind==='ids'){ items=(await api('/api/photos?limit=3000')).filter(p=>val.includes(p.id)); view='timeline'; setTitle(title); render(); return; }
+  items=await api(url);
+  view='timeline';
+  setTitle(`${title} · ${kind==='folder'?baseName(val):val} <btn>`);
+  $('#title').innerHTML=`${esc(title)} · ${esc(kind==='folder'?baseName(val):val)} <button class="btn ghost" style="font-size:12px;margin-left:10px" onclick="setView('${view0}')">← 返回</button>`;
+  render();
+}
+let view0='timeline';
+function clearFilter(){ setView(view0); }
+
+async function createAlbum(){
+  const name=prompt('相册名称：'); if(!name) return;
+  await api('/api/albums',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
+  render(); pollStatus();
+}
+async function deleteAlbum(id){
+  if(!confirm('删除相册（不影响照片文件）？')) return;
+  await api('/api/albums/'+id,{method:'DELETE'});
+  render(); pollStatus();
+}
+async function addToAlbum(aid,pid){
+  await api(`/api/albums/${aid}/items`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo_ids:[pid]})});
+  toast('已加入相册');
+}
+async function saveName(id, el){
+  await api(`/api/people/${id}/rename`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:el.value})});
+  render();
+}
+
+/* ---- 查重合并 ---- */
+async function mergeGroup(kind, idx){
+  const g=kind==='exact'?window._dups.exact[idx]:window._dups.similar[idx];
+  const keepId=+document.querySelector(`input[name="keep-${kind}-${idx}"]:checked`).value;
+  const removeIds=g.items.map(p=>p.id).filter(id=>id!==keepId);
+  if(!removeIds.length){ alert('请选择要保留的一张'); return; }
+  if(!confirm(`确定合并这 ${g.items.length} 项？\n保留 1 项，其余 ${removeIds.length} 项移入回收站（可还原）。`)) return;
+  const r=await api('/api/duplicates/merge',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({keep_id:keepId, remove_ids:removeIds, mode:'move'})});
+  toast(`完成：移入回收站 ${r.moved.length} 项${r.failed.length?`，失败 ${r.failed.length}`:''}`);
+  render(); pollStatus();
+}
+function openDupList(idx,kind,pid){
+  const g=kind==='exact'?window._dups.exact[idx]:window._dups.similar[idx];
+  const i=g.items.findIndex(p=>p.id===pid);
+  if(i>=0) openList(g.items,i);
+}
+
+/* ---- 回收站 ---- */
+async function restoreTrash(id){
+  const r=await api(`/api/trash/${id}/restore`,{method:'POST'});
+  toast('已还原到 '+r.restored_to); render(); pollStatus();
+}
+async function purgeTrash(id){
+  if(!confirm('彻底删除该文件？此操作不可恢复！')) return;
+  await api('/api/trash/'+id,{method:'DELETE'});
+  render(); pollStatus();
+}
+
+/* ---- 上传 ---- */
+async function uploadFiles(files){
+  if(!files||!files.length) return;
+  let ok=0, fail=0;
+  for(const f of files){
+    const fd=new FormData(); fd.append('file', f);
+    try{ await api('/api/upload',{method:'POST',body:fd}); ok++; }
+    catch(e){ fail++; }
+  }
+  toast(`上传完成：成功 ${ok}，失败 ${fail}`);
+  pollStatus();
+}
+
+/* ---- 设置 ---- */
+async function renderSettings(){
+  const s=await api('/api/settings');
+  const m=s.sem;
+  const mHtml = m.downloading
+    ? `<div class="row"><label>下载进度</label><div class="bar"><div style="width:${Math.round(m.progress*100)}%"></div></div><span>${Math.round(m.progress*100)}% ${esc(m.current||'')}</span></div>`
+    : `<div class="row"><label>语义模型</label>
+        <span>${m.installed?`✅ 已安装（${m.size_mb} MB）`:'❌ 未安装（约 2 GB，用于中文以文搜图 + 智能标签，一次性下载，离线可用）'}</span>
+        ${m.installed
+          ? `<button class="btn red" onclick="semUninstall()">卸载</button>`
+          : `<button class="btn" onclick="semInstall()">安装</button>`}
+        <button class="btn ghost" onclick="semConfig()">配置</button>
+      </div>
+      ${m.error?`<div class="row" style="color:#dc2626">下载出错：${esc(m.error)}</div>`:''}
+      ${m.installed?`<div class="row"><label>重建索引</label><button class="btn ghost" onclick="semReembed()">为已有照片补算向量/标签</button></div>`:''}`;
+  $('#content').innerHTML=`
+    <div class="panel"><h3>照片库</h3>
+      <div class="row"><label>当前目录</label><input type="text" id="libPath" value="${esc(s.library)}"><button class="btn" onclick="saveLib()">保存并扫描</button></div>
+      <div class="row"><label>操作</label><button class="btn ghost" onclick="doScan()">重新扫描</button>
+      <button class="btn ghost" onclick="doForceScan()">强制重建索引</button>
+      <button class="btn ghost" onclick="doRecluster()">重新聚类人脸</button></div>
+    </div>
+    <div class="panel"><h3>网络</h3>
+      <div class="row"><label>局域网访问</label>
+        <label style="min-width:0"><input type="checkbox" id="lanChk" ${s.lan_bind?'checked':''}> 允许手机/其他设备访问（重启生效）</label>
+        <button class="btn ghost" onclick="saveLan()">保存</button></div>
+    </div>
+    <div class="panel"><h3>AI 模型</h3>
+      <div class="row"><label>人脸模型</label><span>✅ 内置（YuNet + ArcFace，自动人脸聚类）</span></div>
+      ${mHtml}
+    </div>
+    <div class="panel"><h3>关于</h3><div class="row">PhotoBox v${s.version||''} · 本地运行，无账号无云端 · 卸载运行 PhotoBox 目录下 uninstall.bat</div></div>`;
+}
+async function saveLib(){
+  const p=$('#libPath').value.trim();
+  if(!p) return;
+  try{ await api('/api/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p})}); toast('已保存，开始扫描'); }
+  catch(e){ toast('保存失败：'+e.message); }
+  pollStatus();
+}
+async function doScan(){ await api('/api/scan',{method:'POST'}); toast('开始扫描'); pollStatus(); }
+async function doForceScan(){ if(!confirm('强制重建索引？（人脸聚类与查重数据将重新计算，照片文件不受影响）')) return; await api('/api/scan?force=true',{method:'POST'}); toast('开始重建'); pollStatus(); }
+async function doRecluster(){ await api('/api/recluster',{method:'POST'}); toast('已重新聚类'); refresh(); }
+async function saveLan(){
+  await api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lan_bind:$('#lanChk').checked})});
+  toast('已保存，重启应用后生效');
+}
+async function semInstall(){ await api('/api/model/sem/install',{method:'POST'}); toast('开始下载语义模型…'); setTimeout(pollStatus,1500); renderSettings(); }
+async function semUninstall(){ if(!confirm('卸载语义模型？将删除模型文件并清空语义索引（照片不受影响）。')) return; await api('/api/model/sem/uninstall',{method:'POST'}); toast('已卸载'); renderSettings(); pollStatus(); }
+async function semReembed(){ const ok=await api('/api/sem/reembed',{method:'POST'}); toast(ok.ok?'开始补算…':'无法开始（可能正在扫描）'); pollStatus(); }
+async function semConfig(){
+  const s=await api('/api/settings');
+  const src=prompt('下载源（默认 hf-mirror.com）：', s.sem_source); if(src===null) return;
+  const repo=prompt('模型仓库：', s.sem_repo); if(repo===null) return;
+  const labels=prompt('场景标签（逗号分隔）：', s.scene_labels.join(',')); if(labels===null) return;
+  await api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sem_source:src, sem_repo:repo, scene_labels:labels.split(/[,，]/).map(x=>x.trim()).filter(Boolean)})});
+  toast('配置已保存'); renderSettings();
+}
+
+/* ---- lightbox ---- */
+function openList(list,i){
+  cur=i; curPhoto=list[i]; _lbList=list; $('#lb').classList.add('on');
+  showLb();
+}
+function openLb(i){ openList(items,i); }
+function showLb(){
+  const p=_lbList[cur], M=$('#lbMedia');
+  if(p.is_video){ M.innerHTML=`<video src="/media/original/${p.id}" controls autoplay></video>`; }
+  else{ M.innerHTML=`<img src="/media/original/${p.id}">`; }
+  $('#lbStar').textContent=p.favorite?'⭐':'☆';
+  const tags=(p.tags&&p.tags.length)?' 标签:'+p.tags.join('/'):'';
+  $('#lbMeta').textContent=`${fmtDate(p.taken_at)}  ${p.width||''}${p.width?'×'+p.height:''}  ${esc(p.camera||'')}  ${(p.size/1048576).toFixed(1)}MB  ${esc(baseName(p.path))}${tags}`;
+  refreshAlbumSelect();
+}
+function refreshAlbumSelect(){
+  const sel=$('#lbAlbum');
+  sel.innerHTML=`<option value="">加入相册…</option>`+albumsCache.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('');
+}
+$('#lbAlbum').onchange=e=>{
+  if(e.target.value&&curPhoto){ addToAlbum(+e.target.value, curPhoto.id); e.target.value=''; }
+};
+$('#lbTag').addEventListener('keydown', async e=>{
+  if(e.key!=='Enter'||!curPhoto) return;
+  const t=e.target.value.trim(); if(!t) return;
+  const r=await api(`/api/photos/${curPhoto.id}/tags`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tags:[t]})});
+  curPhoto.tags=r.tags; e.target.value='';
+  showLb(); toast('标签已添加：'+t);
+});
+$('#lbClose').onclick=()=>{ stopSlide(); $('#lb').classList.remove('on'); $('#lbMedia').innerHTML=''; };
+$('#lbNext').onclick=()=>{ const L=_lbList||items; if(cur<L.length-1){cur++;showLb();} };
+$('#lbPrev').onclick=()=>{ if(cur>0){cur--;showLb();} };
+function stopSlide(){ if(slideTimer){ clearInterval(slideTimer); slideTimer=null; $('#lbSlide').textContent='▶ 幻灯片'; } }
+$('#lbSlide').onclick=()=>{
+  if(slideTimer){ stopSlide(); return; }
+  $('#lbSlide').textContent='⏸ 停止';
+  slideTimer=setInterval(()=>{
+    const L=_lbList||items;
+    if(cur<L.length-1){cur++;showLb();} else stopSlide();
+  },3000);
+};
+async function toggleFav(){
+  if(!curPhoto) return;
+  curPhoto.favorite=curPhoto.favorite?0:1;
+  $('#lbStar').textContent=curPhoto.favorite?'⭐':'☆';
+  await api(`/api/photos/${curPhoto.id}/favorite`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({favorite:!!curPhoto.favorite})});
+  if(view==='favorites') refresh();
+}
+$('#lbStar').onclick=toggleFav;
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){ stopSlide(); $('#lb').classList.remove('on'); $('#lbMedia').innerHTML=''; }
+  if($('#lb').classList.contains('on')){
+    if(e.key==='ArrowRight') $('#lbNext').click();
+    if(e.key==='ArrowLeft') $('#lbPrev').click();
+  }
+});
+
+/* ---- 搜索（文本 + 语义） ---- */
+$('#search').addEventListener('keydown', async e=>{
+  if(e.key!=='Enter') return;
+  const q=e.target.value.trim();
+  document.querySelectorAll('.nav').forEach(n=>n.classList.remove('active'));
+  view='search';
+  if(!q){ items=await api('/api/photos?limit=500'); render(); return; }
+  const text=await api('/api/search?q='+encodeURIComponent(q));
+  window._lastSearch=text;
+  let semHtml='';
+  let semCount=0;
+  try{
+    const semr=await api('/api/semantic?q='+encodeURIComponent(q));
+    if(semr.length){ semCount=semr.length; window._semResult=semr; }
+  }catch(err){
+    try{ const j=JSON.parse(err.message||'{}'); if(j.need_install) semHtml=`<div class="empty">💡 安装语义模型后可用中文以文搜图（设置 → AI 模型 → 安装）</div>`; }catch(_){}
+  }
+  items=text;
+  const saveBtn = (text.length||semCount)
+    ? `<button class="btn ghost" style="font-size:12px;margin-left:10px" onclick="saveSearchAlbum('${esc(q).replace(/'/g,"\\'")}')">💾 存为智能相册</button>` : '';
+  $('#title').innerHTML=`搜索「${esc(q)}」 ${saveBtn}`;
+  $('#content').innerHTML =
+    `<div class="day">文件名 / 日期 / 相机匹配（${text.length}）</div>` + (text.length?gridHtml(text):'<div class="empty">无直接匹配</div>')
+    + semHtml;
+  if(window._semResult&&window._semResult.length){
+    items=window._semResult;
+    $('#content').innerHTML += `<div class="day">🧠 语义匹配（中文以文搜图，${semCount}）</div>`+gridHtml(window._semResult);
+    items=text;
+  }
+});
+async function saveSearchAlbum(q){
+  const ids=[...(window._lastSearch||[]),...(window._semResult||[])].map(p=>p.id);
+  if(!ids.length){ toast('没有可保存的结果'); return; }
+  const r=await api('/api/albums',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'搜索：'+q})});
+  await api(`/api/albums/${r.id}/items`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo_ids:[...new Set(ids)]})});
+  toast(`已创建智能相册「搜索：${q}」（${new Set(ids).size} 张）`);
+  pollStatus();
+}
+
+/* ---- 导航 ---- */
+async function setView(v){
+  view=v; document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active', n.dataset.view===v));
+  if(['timeline','recent','favorites'].includes(v)){
+    const q=v==='recent'?'/api/photos?recent=1&limit=500':v==='favorites'?'/api/photos?favorite=1&limit=500':'/api/photos?limit=500';
+    items=await api(q);
+  }
+  if(v!=='timeline'&&v!=='recent'&&v!=='favorites'&&v!=='search') view0=v; else view0='timeline';
+  render();
+}
+document.querySelectorAll('.nav').forEach(n=>n.onclick=()=>setView(n.dataset.view));
+function refresh(){
+  if(['timeline','recent','favorites'].includes(view)) setView(view); else render();
+  pollStatus();
+}
+setView('timeline'); pollStatus(); refreshAlbumSelect();
+setInterval(pollStatus, 15000);
+</script>
+</body>
+</html>

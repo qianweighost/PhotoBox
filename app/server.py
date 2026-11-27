@@ -1,0 +1,739 @@
+# -*- coding: utf-8 -*-
+"""FastAPI 服务 v0.2：本地 Web 界面 + REST API（视频/语义/相册/回收站/上传/设置）。"""
+import json
+import os
+import shutil
+from datetime import datetime
+
+import numpy as np
+from fastapi import FastAPI, File, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config, db, faces, scanner, sem
+
+app = FastAPI(title="PhotoBox", docs_url=None, redoc_url=None)
+
+
+def _clean_photo(d: dict) -> dict:
+    """去掉二进制字段（clip_emb/嵌入），避免 JSON 序列化失败。"""
+    d.pop("clip_emb", None)
+    d.pop("embedding", None)
+    return d
+
+
+def _clean_rows(rows) -> list[dict]:
+    return [_clean_photo(dict(r)) for r in rows]
+
+
+class LibraryIn(BaseModel):
+    path: str
+
+
+class ClusterIn(BaseModel):
+    name: str
+
+
+class FavoriteIn(BaseModel):
+    favorite: bool
+
+
+class MergeIn(BaseModel):
+    keep_id: int
+    remove_ids: list[int]
+    mode: str = "move"
+
+
+class AlbumIn(BaseModel):
+    name: str
+    rule: str | None = None
+
+
+class AlbumAddIn(BaseModel):
+    photo_ids: list[int]
+
+
+class SettingsIn(BaseModel):
+    lan_bind: bool | None = None
+    sem_source: str | None = None
+    sem_repo: str | None = None
+    scene_labels: list[str] | None = None
+
+
+@app.on_event("startup")
+def _startup():
+    db.init_db()
+    os.makedirs(config.THUMB_DIR, exist_ok=True)
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(config.static_dir(), "index.html"))
+
+
+# ---------------- 状态与基础 ----------------
+
+@app.get("/api/status")
+def status():
+    conn = db._connect()
+    photos = conn.execute("SELECT COUNT(*) c FROM photos").fetchone()["c"]
+    faces_n = conn.execute("SELECT COUNT(*) c FROM faces").fetchone()["c"]
+    people = conn.execute("SELECT COUNT(*) c FROM clusters").fetchone()["c"]
+    albums = conn.execute("SELECT COUNT(*) c FROM albums").fetchone()["c"]
+    trash = conn.execute("SELECT COUNT(*) c FROM trash").fetchone()["c"]
+    sem_n = conn.execute("SELECT COUNT(*) c FROM photos WHERE clip_emb IS NOT NULL").fetchone()["c"]
+    return {
+        "version": config.VERSION,
+        "photos": photos,
+        "faces": faces_n,
+        "people": people,
+        "albums": albums,
+        "trash": trash,
+        "sem_indexed": sem_n,
+        "library": db.get_setting("library", ""),
+        "scanning": scanner.state(),
+        "reembedding": scanner._reembeding["on"],
+        "sem": sem.status(),
+        "port": config.PORT,
+    }
+
+
+@app.post("/api/library")
+def set_library(body: LibraryIn):
+    path = os.path.normpath(body.path.strip())
+    if not os.path.isdir(path):
+        return JSONResponse({"error": f"目录不存在: {path}"}, status_code=400)
+    db.set_setting("library", path)
+    started = scanner.start_scan(path)
+    return {"ok": True, "scanning_started": started, "library": path}
+
+
+@app.post("/api/scan")
+def rescan(force: bool = False):
+    lib = db.get_setting("library", "")
+    if not lib:
+        return JSONResponse({"error": "未设置照片库"}, status_code=400)
+    if force:
+        conn = db._connect()
+        conn.execute("DELETE FROM faces")
+        conn.execute("DELETE FROM clusters")
+        conn.execute("UPDATE photos SET size=0")
+        conn.commit()
+    return {"ok": True, "scanning_started": scanner.start_scan(lib)}
+
+
+@app.post("/api/scan/stop")
+def stop_scan():
+    scanner.cancel_scan()
+    return {"ok": True}
+
+
+@app.post("/api/recluster")
+def recluster():
+    n = faces.recluster()
+    return {"ok": True, "people": n}
+
+
+# ---------------- 照片列表 / 过滤 ----------------
+
+@app.get("/api/photos")
+def photos(
+    offset: int = 0,
+    limit: int = 100,
+    person: int | None = None,
+    folder: str | None = None,
+    type: str | None = None,
+    favorite: bool | None = None,
+    album: int | None = None,
+    tag: str | None = None,
+    video: int | None = None,
+    recent: bool = False,
+):
+    conn = db._connect()
+    where, args = [], []
+    if person:
+        where.append("p.id IN (SELECT photo_id FROM faces WHERE cluster_id=?)")
+        args.append(person)
+    if folder:
+        where.append("p.path LIKE ?")
+        args.append(folder.rstrip("\\/") + "\\%")
+    if type:
+        where.append("lower(p.path) LIKE ?")
+        args.append("%." + type.lower().lstrip("."))
+    if favorite:
+        where.append("p.favorite=1")
+    if album:
+        where.append("p.id IN (SELECT photo_id FROM album_items WHERE album_id=?)")
+        args.append(album)
+    if tag:
+        where.append("p.tags LIKE ?")
+        args.append(f'%"{tag}"%')
+    if video is not None:
+        where.append("p.is_video=?")
+        args.append(video)
+    cond = ("WHERE " + " AND ".join(where)) if where else ""
+    order = "p.id DESC" if recent else "COALESCE(p.taken_at,'') DESC"
+    rows = conn.execute(
+        f"SELECT p.* FROM photos p {cond} ORDER BY {order} LIMIT ? OFFSET ?",
+        (*args, limit, offset),
+    ).fetchall()
+    return _clean_rows(rows)
+
+
+@app.get("/api/photo/{pid}")
+def photo_detail(pid: int):
+    conn = db._connect()
+    p = conn.execute("SELECT * FROM photos WHERE id=?", (pid,)).fetchone()
+    if not p:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    fr = conn.execute(
+        """SELECT f.id, f.x1, f.y1, f.x2, f.y2, f.cluster_id, c.name
+           FROM faces f LEFT JOIN clusters c ON c.id=f.cluster_id WHERE f.photo_id=?""",
+        (pid,),
+    ).fetchall()
+    return {"photo": _clean_photo(dict(p)), "faces": [dict(r) for r in fr]}
+
+
+@app.post("/api/photos/{pid}/favorite")
+def set_favorite(pid: int, body: FavoriteIn):
+    conn = db._connect()
+    conn.execute("UPDATE photos SET favorite=? WHERE id=?", (1 if body.favorite else 0, pid))
+    conn.commit()
+    return {"ok": True}
+
+
+class TagsIn(BaseModel):
+    tags: list[str]
+
+
+@app.post("/api/photos/{pid}/tags")
+def set_tags(pid: int, body: TagsIn):
+    """合并手动标签（保留 AI 标签）。"""
+    conn = db._connect()
+    row = conn.execute("SELECT tags FROM photos WHERE id=?", (pid,)).fetchone()
+    existing = json.loads(row["tags"]) if row and row["tags"] else []
+    merged = list(dict.fromkeys(existing + [t.strip() for t in body.tags if t.strip()]))
+    conn.execute(
+        "UPDATE photos SET tags=? WHERE id=?",
+        (json.dumps(merged, ensure_ascii=False) if merged else None, pid),
+    )
+    conn.commit()
+    return {"ok": True, "tags": merged}
+
+
+@app.get("/api/ontheday")
+def on_the_day(limit: int = 300):
+    """那年今日：往年同月同日的照片。"""
+    conn = db._connect()
+    today = datetime.now()
+    mmdd = f"{today.month:02d}-{today.day:02d}"
+    rows = conn.execute(
+        """SELECT * FROM photos
+           WHERE taken_at IS NOT NULL AND substr(taken_at,6,5)=?
+           ORDER BY taken_at DESC LIMIT ?""",
+        (mmdd, limit),
+    ).fetchall()
+    return _clean_rows(rows)
+
+
+@app.get("/api/tags")
+def tags():
+    conn = db._connect()
+    rows = conn.execute(
+        """SELECT tags, COUNT(*) c FROM photos WHERE tags IS NOT NULL GROUP BY tags"""
+    ).fetchall()
+    counter = {}
+    for r in rows:
+        for t in json.loads(r["tags"]):
+            counter[t] = counter.get(t, 0) + r["c"]
+    return sorted([{"tag": k, "count": v} for k, v in counter.items()], key=lambda x: -x["count"])
+
+
+def _dirname(path: str) -> str:
+    i = max(path.rfind("\\"), path.rfind("/"))
+    return path[:i] if i > 0 else path
+
+
+@app.get("/api/folders")
+def folders():
+    conn = db._connect()
+    rows = conn.execute("SELECT path FROM photos").fetchall()
+    groups = {}
+    for r in rows:
+        d = _dirname(r["path"])
+        g = groups.setdefault(d, {"folder": d, "count": 0})
+        g["count"] += 1
+    return sorted(groups.values(), key=lambda g: -g["count"])
+
+
+@app.get("/api/types")
+def media_types():
+    conn = db._connect()
+    rows = conn.execute("SELECT id, path, is_video FROM photos").fetchall()
+    groups = {}
+    for r in rows:
+        ext = os.path.splitext(r["path"])[1].lower().lstrip(".")
+        g = groups.setdefault(ext, {"type": ext, "count": 0, "is_video": r["is_video"]})
+        g["count"] += 1
+    return sorted(groups.values(), key=lambda g: -g["count"])
+
+
+@app.get("/api/places")
+def places():
+    conn = db._connect()
+    rows = conn.execute(
+        "SELECT id, path, lat, lon FROM photos WHERE lat IS NOT NULL AND lon IS NOT NULL"
+    ).fetchall()
+    groups = {}
+    for r in rows:
+        key = (round(r["lat"], 3), round(r["lon"], 3))
+        g = groups.setdefault(key, {"lat": key[0], "lon": key[1], "count": 0, "items": []})
+        g["count"] += 1
+        g["items"].append({"id": r["id"], "lat": r["lat"], "lon": r["lon"], "thumb": bool(r["id"])})
+    return [
+        {"lat": k[0], "lon": k[1], "count": g["count"],
+         "points": [{"id": it["id"], "lat": it["lat"], "lon": it["lon"]} for it in g["items"]]}
+        for k, g in groups.items()
+    ]
+
+
+# ---------------- 语义搜索 / 模型管理 ----------------
+
+@app.get("/api/semantic")
+def semantic(q: str, limit: int = 60):
+    if not sem.is_ready():
+        return JSONResponse({"error": "语义模型未安装", "need_install": True}, status_code=400)
+    conn = db._connect()
+    qvec = sem.embed_text(q)
+    rows = conn.execute("SELECT id, clip_emb FROM photos WHERE clip_emb IS NOT NULL").fetchall()
+    scored = []
+    for r in rows:
+        v = np.frombuffer(r["clip_emb"], dtype=np.float32)
+        scored.append((float(qvec @ v), r["id"]))
+    scored.sort(reverse=True)
+    out = []
+    for sc, pid in scored[:limit]:
+        if sc < 0.15:
+            break
+        p = conn.execute("SELECT * FROM photos WHERE id=?", (pid,)).fetchone()
+        d = _clean_photo(dict(p))
+        d["score"] = round(sc, 3)
+        out.append(d)
+    return out
+
+
+@app.post("/api/model/sem/install")
+def sem_install():
+    conn = db._connect()
+    ok = sem.start_install(
+        source=db.get_setting("sem_source") or config.SEM_SOURCE_DEFAULT,
+        repo=db.get_setting("sem_repo") or config.SEM_REPO_DEFAULT,
+    )
+    return {"ok": bool(ok)}
+
+
+@app.post("/api/model/sem/uninstall")
+def sem_uninstall():
+    ok = sem.uninstall()
+    conn = db._connect()
+    conn.execute("UPDATE photos SET clip_emb=NULL, tags=NULL")
+    conn.commit()
+    return {"ok": bool(ok), "note": "已删除模型文件并清空语义向量"}
+
+
+@app.post("/api/sem/reembed")
+def sem_reembed():
+    started = scanner.start_reembed()
+    return {"ok": bool(started)}
+
+
+# ---------------- 搜索（文本 + 语义混合） ----------------
+
+@app.get("/api/search")
+def search(q: str, offset: int = 0, limit: int = 100):
+    conn = db._connect()
+    like = f"%{q}%"
+    rows = conn.execute(
+        """SELECT * FROM photos WHERE path LIKE ? OR camera LIKE ?
+           OR (taken_at IS NOT NULL AND taken_at LIKE ?)
+           ORDER BY COALESCE(taken_at,'') DESC LIMIT ? OFFSET ?""",
+        (like, like, like, limit, offset),
+    ).fetchall()
+    return _clean_rows(rows)
+
+
+# ---------------- 人物 ----------------
+
+@app.get("/api/people")
+def people():
+    conn = db._connect()
+    rows = conn.execute(
+        """SELECT c.id, c.name, c.rep_face_id,
+                  (SELECT COUNT(*) FROM faces f WHERE f.cluster_id=c.id) AS face_count,
+                  (SELECT COUNT(DISTINCT photo_id) FROM faces f WHERE f.cluster_id=c.id) AS photo_count
+           FROM clusters c ORDER BY face_count DESC"""
+    ).fetchall()
+    return _clean_rows(rows)
+
+
+@app.post("/api/people/{cid}/rename")
+def rename(cid: int, body: ClusterIn):
+    conn = db._connect()
+    conn.execute("UPDATE clusters SET name=? WHERE id=?", (body.name.strip() or None, cid))
+    conn.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/people/{cid}")
+def delete_person(cid: int):
+    conn = db._connect()
+    conn.execute("DELETE FROM clusters WHERE id=?", (cid,))
+    conn.execute("UPDATE faces SET cluster_id=NULL WHERE cluster_id=?", (cid,))
+    conn.commit()
+    return {"ok": True}
+
+
+# ---------------- 相册 ----------------
+
+@app.get("/api/albums")
+def albums():
+    conn = db._connect()
+    rows = conn.execute(
+        """SELECT a.id, a.name, a.rule,
+                  (SELECT COUNT(*) FROM album_items ai WHERE ai.album_id=a.id) AS photo_count
+           FROM albums a ORDER BY a.id"""
+    ).fetchall()
+    return _clean_rows(rows)
+
+
+@app.post("/api/albums")
+def album_create(body: AlbumIn):
+    conn = db._connect()
+    cur = conn.execute("INSERT INTO albums(name, rule) VALUES(?,?)", (body.name.strip(), body.rule))
+    conn.commit()
+    return {"ok": True, "id": cur.lastrowid}
+
+
+@app.delete("/api/albums/{aid}")
+def album_delete(aid: int):
+    conn = db._connect()
+    conn.execute("DELETE FROM album_items WHERE album_id=?", (aid,))
+    conn.execute("DELETE FROM albums WHERE id=?", (aid,))
+    conn.commit()
+    return {"ok": True}
+
+
+@app.post("/api/albums/{aid}/items")
+def album_add(aid: int, body: AlbumAddIn):
+    conn = db._connect()
+    for pid in body.photo_ids:
+        conn.execute(
+            "INSERT OR IGNORE INTO album_items(album_id, photo_id) VALUES(?,?)", (aid, pid)
+        )
+    conn.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/albums/{aid}/items/{pid}")
+def album_remove(aid: int, pid: int):
+    conn = db._connect()
+    conn.execute("DELETE FROM album_items WHERE album_id=? AND photo_id=?", (aid, pid))
+    conn.commit()
+    return {"ok": True}
+
+
+# ---------------- 回收站 ----------------
+
+class TrashIn(BaseModel):
+    photo_ids: list[int]
+
+
+@app.post("/api/photos/trash")
+def trash_photos(body: TrashIn):
+    """移入库内 PhotoBox-回收站（可还原，不直接删除）。"""
+    lib = db.get_setting("library", "")
+    conn = db._connect()
+    moved = []
+    for pid in body.photo_ids:
+        row = conn.execute("SELECT path FROM photos WHERE id=?", (pid,)).fetchone()
+        if not row:
+            continue
+        src = row["path"]
+        dst_dir = os.path.join(lib, config.TRASH_DIR_NAME)
+        os.makedirs(dst_dir, exist_ok=True)
+        dst = os.path.join(dst_dir, os.path.basename(src))
+        i = 1
+        stem, ext = os.path.splitext(dst)
+        while os.path.exists(dst):
+            dst = f"{stem}_{i}{ext}"
+            i += 1
+        try:
+            shutil.move(src, dst)
+        except OSError as e:
+            moved.append({"id": pid, "error": str(e)})
+            continue
+        conn.execute(
+            "INSERT INTO trash(orig_path, trash_path) VALUES(?,?)", (src, dst)
+        )
+        conn.execute("DELETE FROM faces WHERE photo_id=?", (pid,))
+        conn.execute("DELETE FROM album_items WHERE photo_id=?", (pid,))
+        conn.execute("DELETE FROM photos WHERE id=?", (pid,))
+        try:
+            os.remove(os.path.join(config.THUMB_DIR, f"{pid}.jpg"))
+        except OSError:
+            pass
+        moved.append({"id": pid, "path": src, "ok": True})
+    conn.commit()
+    return {"ok": True, "moved": moved}
+
+
+@app.get("/api/trash")
+def trash_list():
+    conn = db._connect()
+    rows = conn.execute("SELECT * FROM trash ORDER BY trashed_at DESC").fetchall()
+    return _clean_rows(rows)
+
+
+@app.post("/api/trash/{tid}/restore")
+def trash_restore(tid: int):
+    conn = db._connect()
+    row = conn.execute("SELECT * FROM trash WHERE id=?", (tid,)).fetchone()
+    if not row:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    dst_dir = os.path.dirname(row["orig_path"])
+    if not os.path.isdir(dst_dir):
+        return JSONResponse({"error": f"原目录已不存在: {dst_dir}"}, status_code=400)
+    dst = row["orig_path"]
+    i = 1
+    stem, ext = os.path.splitext(dst)
+    while os.path.exists(dst):
+        dst = f"{stem}_restored{i}{ext}"
+        i += 1
+    try:
+        shutil.move(row["trash_path"], dst)
+    except OSError as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+    conn.execute("DELETE FROM trash WHERE id=?", (tid,))
+    conn.commit()
+    scanner.start_scan(db.get_setting("library", ""))
+    return {"ok": True, "restored_to": dst}
+
+
+@app.delete("/api/trash/{tid}")
+def trash_purge(tid: int):
+    """彻底删除回收站中的一项（需前端二次确认）。"""
+    conn = db._connect()
+    row = conn.execute("SELECT * FROM trash WHERE id=?", (tid,)).fetchone()
+    if not row:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        os.remove(row["trash_path"])
+    except OSError as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+    conn.execute("DELETE FROM trash WHERE id=?", (tid,))
+    conn.commit()
+    return {"ok": True}
+
+
+# ---------------- 上传备份（手机/局域网） ----------------
+
+@app.post("/api/upload")
+def upload(file: UploadFile = File(...)):
+    lib = db.get_setting("library", "")
+    if not lib:
+        return JSONResponse({"error": "未设置照片库"}, status_code=400)
+    dst_dir = os.path.join(lib, config.UPLOAD_DIR_NAME)
+    os.makedirs(dst_dir, exist_ok=True)
+    name = os.path.basename(file.filename or "upload.bin")
+    dst = os.path.join(dst_dir, name)
+    i = 1
+    stem, ext = os.path.splitext(dst)
+    while os.path.exists(dst):
+        dst = f"{stem}_{i}{ext}"
+        i += 1
+    with open(dst, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+    scanner.start_scan(lib)
+    return {"ok": True, "saved": os.path.basename(dst)}
+
+
+# ---------------- 查重（相同 / 相似） ----------------
+
+def _hamming_groups(phashes: dict[int, str], threshold: int = 6) -> list[list[int]]:
+    ids = list(phashes.keys())
+    n = len(ids)
+    if n < 2:
+        return []
+    B = np.stack([
+        np.array([(int(v, 16) >> k) & 1 for k in range(63, -1, -1)], dtype=np.int8)
+        for v in phashes.values()
+    ])
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    CH = 512
+    for s in range(0, n, CH):
+        e = min(s + CH, n)
+        diff = (B[s:e, None, :] != B[None, :, :]).sum(axis=2)
+        for bi, bj in zip(*np.where(np.triu(diff <= threshold, k=1))):
+            ri, rj = find(s + bi), find(s + bj)
+            if ri != rj:
+                parent[rj] = ri
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(ids[i])
+    return [g for g in groups.values() if len(g) > 1]
+
+
+@app.get("/api/duplicates")
+def duplicates(threshold: int = 6):
+    conn = db._connect()
+    exact_groups = []
+    rows = conn.execute(
+        "SELECT sha1, COUNT(*) c FROM photos WHERE sha1 IS NOT NULL GROUP BY sha1 HAVING c>1"
+    ).fetchall()
+    for r in rows:
+        members = [_clean_photo(dict(x)) for x in conn.execute(
+            "SELECT * FROM photos WHERE sha1=? ORDER BY id", (r["sha1"],)
+        ).fetchall()]
+        exact_groups.append({"key": r["sha1"][:12], "items": members})
+
+    similar_groups = []
+    ph = {r["id"]: r["phash"] for r in conn.execute(
+        "SELECT id, phash FROM photos WHERE phash IS NOT NULL").fetchall()}
+    exact_ids = {m["id"] for g in exact_groups for m in g["items"]}
+    ph = {k: v for k, v in ph.items() if k not in exact_ids}
+    for g in _hamming_groups(ph, threshold):
+        members = {}
+        for pid in g:
+            r = conn.execute("SELECT * FROM photos WHERE id=?", (pid,)).fetchone()
+            if r:
+                members[pid] = _clean_photo(dict(r))
+        similar_groups.append({"items": sorted(members.values(), key=lambda x: x["id"])})
+    return {"exact": exact_groups, "similar": similar_groups}
+
+
+@app.post("/api/duplicates/merge")
+def duplicates_merge(body: MergeIn):
+    conn = db._connect()
+    keep = conn.execute("SELECT path FROM photos WHERE id=?", (body.keep_id,)).fetchone()
+    if not keep:
+        return JSONResponse({"error": "keep_id 不存在"}, status_code=400)
+    lib = db.get_setting("library", "")
+    moved, failed = [], []
+    for pid in body.remove_ids:
+        if pid == body.keep_id:
+            continue
+        row = conn.execute("SELECT path FROM photos WHERE id=?", (pid,)).fetchone()
+        if not row:
+            continue
+        src = row["path"]
+        if body.mode == "delete":
+            try:
+                os.remove(src)
+            except OSError as e:
+                failed.append({"path": src, "error": str(e)})
+                continue
+        else:
+            dst_dir = os.path.join(lib, config.TRASH_DIR_NAME)
+            os.makedirs(dst_dir, exist_ok=True)
+            dst = os.path.join(dst_dir, os.path.basename(src))
+            i = 1
+            stem, ext = os.path.splitext(dst)
+            while os.path.exists(dst):
+                dst = f"{stem}_{i}{ext}"
+                i += 1
+            try:
+                shutil.move(src, dst)
+            except OSError as e:
+                failed.append({"path": src, "error": str(e)})
+                continue
+        conn.execute("DELETE FROM faces WHERE photo_id=?", (pid,))
+        conn.execute("DELETE FROM photos WHERE id=?", (pid,))
+        try:
+            os.remove(os.path.join(config.THUMB_DIR, f"{pid}.jpg"))
+        except OSError:
+            pass
+        moved.append({"id": pid, "path": src})
+    conn.commit()
+    return {"ok": True, "kept": keep["path"], "moved": moved, "failed": failed}
+
+
+# ---------------- 设置 ----------------
+
+@app.get("/api/settings")
+def get_settings():
+    return {
+        "library": db.get_setting("library", ""),
+        "lan_bind": db.get_setting("lan_bind", "0") == "1",
+        "sem_source": db.get_setting("sem_source", config.SEM_SOURCE_DEFAULT),
+        "sem_repo": db.get_setting("sem_repo", config.SEM_REPO_DEFAULT),
+        "scene_labels": json.loads(db.get_setting("scene_labels") or "null") or config.DEFAULT_SCENE_LABELS,
+        "sem": sem.status(),
+    }
+
+
+@app.post("/api/settings")
+def set_settings(body: SettingsIn):
+    if body.lan_bind is not None:
+        db.set_setting("lan_bind", "1" if body.lan_bind else "0")
+    if body.sem_source:
+        db.set_setting("sem_source", body.sem_source.strip().rstrip("/"))
+    if body.sem_repo:
+        db.set_setting("sem_repo", body.sem_repo.strip())
+    if body.scene_labels:
+        db.set_setting("scene_labels", json.dumps(body.scene_labels, ensure_ascii=False))
+        conn = db._connect()
+        conn.execute("UPDATE photos SET tags=NULL WHERE tags IS NOT NULL")
+        conn.commit()
+    return {"ok": True, "note": "局域网开关需重启应用生效"}
+
+
+# ---------------- 媒体 ----------------
+
+@app.get("/media/thumb/{pid}")
+def thumb(pid: int):
+    conn = db._connect()
+    row = conn.execute("SELECT thumb FROM photos WHERE id=?", (pid,)).fetchone()
+    if not row or not row["thumb"]:
+        return JSONResponse({"error": "no thumb"}, status_code=404)
+    return FileResponse(os.path.join(config.THUMB_DIR, row["thumb"]), media_type="image/jpeg")
+
+
+@app.get("/media/face/{fid}")
+def face_crop(fid: int):
+    conn = db._connect()
+    row = conn.execute("SELECT photo_id, x1, y1, x2, y2 FROM faces WHERE id=?", (fid,)).fetchone()
+    if not row:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    p = conn.execute("SELECT path FROM photos WHERE id=?", (row["photo_id"],)).fetchone()
+    from PIL import Image
+    img = Image.open(p["path"]).convert("RGB")
+    x1, y1, x2, y2 = int(row["x1"]), int(row["y1"]), int(row["x2"]), int(row["y2"])
+    pad = int(max(x2 - x1, y2 - y1) * 0.25)
+    x1, y1 = max(0, x1 - pad), max(0, y1 - pad)
+    x2, y2 = min(img.width, x2 + pad), min(img.height, y2 + pad)
+    img = img.crop((x1, y1, x2, y2))
+    img.thumbnail((200, 200))
+    import io
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=85)
+    return Response(buf.getvalue(), media_type="image/jpeg")
+
+
+@app.get("/media/original/{pid}")
+def original(pid: int):
+    conn = db._connect()
+    row = conn.execute("SELECT path FROM photos WHERE id=?", (pid,)).fetchone()
+    if not row:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return FileResponse(row["path"])
+
+
+app.mount("/static", StaticFiles(directory=config.static_dir()), name="static")

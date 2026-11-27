@@ -1,0 +1,15 @@
+# 大文件 / 运行时产物不入库
+models/
+sem_model/
+binaries/ffmpeg.exe
+dist/
+build/
+installer/stage/
+installer/*.exe
+installer/*.sed
+data/
+*.db
+*.db-wal
+*.db-shm
+__pycache__/
+*.spec
