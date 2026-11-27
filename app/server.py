@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, faces, scanner, sem
+from . import config, db, diary, faces, geo, ocr, scanner, sem
 
 app = FastAPI(title="PhotoBox", docs_url=None, redoc_url=None)
 
@@ -59,6 +59,7 @@ class SettingsIn(BaseModel):
     sem_source: str | None = None
     sem_repo: str | None = None
     scene_labels: list[str] | None = None
+    deepseek_key: str | None = None
 
 
 @app.on_event("startup")
@@ -95,6 +96,8 @@ def status():
         "scanning": scanner.state(),
         "reembedding": scanner._reembeding["on"],
         "sem": sem.status(),
+        "ocr": ocr.status(),
+        "geo": geo.status(),
         "port": config.PORT,
     }
 
@@ -147,6 +150,8 @@ def photos(
     favorite: bool | None = None,
     album: int | None = None,
     tag: str | None = None,
+    city: str | None = None,
+    year: str | None = None,
     video: int | None = None,
     recent: bool = False,
 ):
@@ -169,6 +174,12 @@ def photos(
     if tag:
         where.append("p.tags LIKE ?")
         args.append(f'%"{tag}"%')
+    if city:
+        where.append("p.city=?")
+        args.append(city)
+    if year:
+        where.append("substr(COALESCE(p.taken_at,'0000'),1,4)=?")
+        args.append(year)
     if video is not None:
         where.append("p.is_video=?")
         args.append(video)
@@ -307,16 +318,18 @@ def semantic(q: str, limit: int = 60):
     conn = db._connect()
     qvec = sem.embed_text(q)
     rows = conn.execute("SELECT id, clip_emb FROM photos WHERE clip_emb IS NOT NULL").fetchall()
-    scored = []
-    for r in rows:
-        v = np.frombuffer(r["clip_emb"], dtype=np.float32)
-        scored.append((float(qvec @ v), r["id"]))
-    scored.sort(reverse=True)
+    if not rows:
+        return []
+    # 向量化：全部向量堆叠后一次矩阵乘（万张级从秒级降到毫秒级）
+    mat = np.stack([np.frombuffer(r["clip_emb"], dtype=np.float32) for r in rows])
+    scores = mat @ qvec
+    order = np.argsort(-scores)[:limit]
     out = []
-    for sc, pid in scored[:limit]:
+    for idx in order:
+        sc = float(scores[idx])
         if sc < 0.15:
             break
-        p = conn.execute("SELECT * FROM photos WHERE id=?", (pid,)).fetchone()
+        p = conn.execute("SELECT * FROM photos WHERE id=?", (rows[idx]["id"],)).fetchone()
         d = _clean_photo(dict(p))
         d["score"] = round(sc, 3)
         out.append(d)
@@ -357,8 +370,10 @@ def search(q: str, offset: int = 0, limit: int = 100):
     rows = conn.execute(
         """SELECT * FROM photos WHERE path LIKE ? OR camera LIKE ?
            OR (taken_at IS NOT NULL AND taken_at LIKE ?)
+           OR (ocr_text IS NOT NULL AND ocr_text LIKE ?)
+           OR (city IS NOT NULL AND city LIKE ?)
            ORDER BY COALESCE(taken_at,'') DESC LIMIT ? OFFSET ?""",
-        (like, like, like, limit, offset),
+        (like, like, like, like, like, limit, offset),
     ).fetchall()
     return _clean_rows(rows)
 
@@ -665,6 +680,204 @@ def duplicates_merge(body: MergeIn):
     return {"ok": True, "kept": keep["path"], "moved": moved, "failed": failed}
 
 
+# ---------------- OCR 票证识别（V0.3） ----------------
+
+@app.post("/api/photos/{pid}/ocr")
+def photo_ocr(pid: int):
+    """单张识别并保存。"""
+    conn = db._connect()
+    row = conn.execute("SELECT path, is_video FROM photos WHERE id=?", (pid,)).fetchone()
+    if not row:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if row["is_video"]:
+        return JSONResponse({"error": "视频不支持 OCR"}, status_code=400)
+    try:
+        from PIL import Image
+        texts = ocr.recognize(Image.open(row["path"]))
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+    txt = "\n".join(t["text"] for t in texts if t["text"].strip())
+    conn.execute("UPDATE photos SET ocr_text=? WHERE id=?", (txt or None, pid))
+    conn.commit()
+    return {"ok": True, "lines": texts, "text": txt}
+
+
+@app.post("/api/ocr/batch")
+def ocr_batch():
+    return {"ok": bool(ocr.start_batch())}
+
+
+@app.post("/api/ocr/batch/stop")
+def ocr_batch_stop():
+    ocr.cancel_batch()
+    return {"ok": True}
+
+
+# ---------------- 点亮的城市（V0.3） ----------------
+
+@app.get("/api/cities")
+def cities():
+    conn = db._connect()
+    rows = conn.execute(
+        """SELECT province, city, COUNT(*) c FROM photos
+           WHERE city IS NOT NULL GROUP BY province, city ORDER BY c DESC"""
+    ).fetchall()
+    lit = len(rows)
+    overseas = conn.execute(
+        "SELECT COUNT(*) c FROM photos WHERE lat IS NOT NULL AND (city IS NULL OR city='')"
+    ).fetchone()["c"]
+    return {"cities": [dict(r) for r in rows], "lit": lit, "overseas": overseas}
+
+
+@app.post("/api/geo/install")
+def geo_install():
+    return {"ok": bool(geo.start_install())}
+
+
+@app.post("/api/geo/assign")
+def geo_assign():
+    ok = geo.start_assign()
+    if not ok:
+        return JSONResponse({"error": "城市边界数据未就绪，请先安装"}, status_code=400)
+    return {"ok": True}
+
+
+# ---------------- 年度报告（V0.3） ----------------
+
+@app.get("/api/report")
+def report():
+    conn = db._connect()
+    q = lambda sql, args=(): conn.execute(sql, args).fetchall()
+    years = q("""SELECT substr(COALESCE(taken_at,'0000'),1,4) y, COUNT(*) c,
+                        SUM(is_video) v FROM photos GROUP BY y ORDER BY y DESC""")
+    total = conn.execute("SELECT COUNT(*) c FROM photos").fetchone()["c"]
+    videos = conn.execute("SELECT COUNT(*) c FROM photos WHERE is_video=1").fetchone()["c"]
+    span = conn.execute(
+        "SELECT MIN(taken_at) a, MAX(taken_at) b FROM photos WHERE taken_at IS NOT NULL"
+    ).fetchone()
+    cities = q("""SELECT city, province, COUNT(*) c FROM photos WHERE city IS NOT NULL
+                  GROUP BY province, city ORDER BY c DESC LIMIT 10""")
+    lit = conn.execute("SELECT COUNT(DISTINCT city) c FROM photos WHERE city IS NOT NULL").fetchone()["c"]
+    tags = q("SELECT tags, COUNT(*) c FROM photos WHERE tags IS NOT NULL GROUP BY tags")
+    counter: dict = {}
+    for r in tags:
+        for t in json.loads(r["tags"]):
+            counter[t] = counter.get(t, 0) + r["c"]
+    top_tags = sorted(counter.items(), key=lambda x: -x[1])[:8]
+    people = q("""SELECT c.id, c.name,
+                  (SELECT COUNT(DISTINCT photo_id) FROM faces f WHERE f.cluster_id=c.id) pc
+                  FROM clusters c ORDER BY pc DESC LIMIT 5""")
+    busiest = q("""SELECT substr(COALESCE(taken_at,''),1,10) d, COUNT(*) c FROM photos
+                   GROUP BY d ORDER BY c DESC LIMIT 1""")
+    months = [0] * 12
+    for r in q("""SELECT substr(COALESCE(taken_at,'0000-00'),6,2) m, COUNT(*) c FROM photos
+                  WHERE substr(COALESCE(taken_at,'0000-00'),1,4)=?
+                  AND m BETWEEN '01' AND '12' GROUP BY m""",
+               (years[0]["y"] if years else "0000",)):
+        months[int(r["m"]) - 1] = r["c"]
+    return {
+        "total": total, "videos": videos,
+        "span": {"start": span["a"], "end": span["b"]},
+        "years": [dict(r) for r in years],
+        "latest_year": years[0]["y"] if years else None,
+        "months": months,
+        "cities": [dict(r) for r in cities],
+        "lit_cities": lit,
+        "top_tags": [{"tag": t, "count": c} for t, c in top_tags],
+        "top_people": [dict(r) for r in people if r["pc"]],
+        "busiest_day": dict(busiest[0]) if busiest else None,
+    }
+
+
+# ---------------- AI 旅行日记（V0.3，DeepSeek） ----------------
+
+class DiaryIn(BaseModel):
+    start: str | None = None
+    end: str | None = None
+    city: str | None = None
+    style: str = "温馨"
+
+
+@app.post("/api/diary/generate")
+def diary_generate(body: DiaryIn):
+    r = diary.generate(body.start, body.end, body.city, body.style)
+    if "error" in r:
+        return JSONResponse(r, status_code=400)
+    return r
+
+
+@app.get("/api/diary")
+def diary_list():
+    return diary.list_diaries()
+
+
+@app.delete("/api/diary/{did}")
+def diary_delete(did: int):
+    diary.delete_diary(did)
+    return {"ok": True}
+
+
+@app.get("/api/diary/context")
+def diary_context(start: str | None = None, end: str | None = None, city: str | None = None):
+    ctx = diary.collect_context(start, end, city)
+    conn = db._connect()
+    cs = conn.execute(
+        "SELECT DISTINCT city FROM photos WHERE city IS NOT NULL ORDER BY city"
+    ).fetchall()
+    return {"ctx": ctx, "city_options": [r["city"] for r in cs],
+            "has_key": bool(diary._key())}
+
+
+# ---------------- 智能自动相册（V0.3） ----------------
+
+AUTO_PREFIX = "自动 ·"
+
+
+@app.post("/api/albums/generate")
+def albums_generate():
+    """按城市/年份/Top标签生成自动相册（幂等，同名跳过）。"""
+    conn = db._connect()
+    existing = {r["name"] for r in conn.execute("SELECT name FROM albums").fetchall()}
+    created = 0
+    def ensure(name: str, rule: str, sql: str, args=()):
+        nonlocal created
+        if name in existing:
+            return
+        cur = conn.execute("INSERT INTO albums(name, rule) VALUES(?,?)", (name, rule))
+        for r in conn.execute(sql, args).fetchall():
+            conn.execute(
+                "INSERT OR IGNORE INTO album_items(album_id, photo_id) VALUES(?,?)",
+                (cur.lastrowid, r["id"]),
+            )
+        created += 1
+
+    for r in conn.execute(
+        """SELECT province, city, COUNT(*) c FROM photos WHERE city IS NOT NULL
+           GROUP BY province, city HAVING c>=5 ORDER BY c DESC LIMIT 20"""
+    ).fetchall():
+        ensure(f"{AUTO_PREFIX}城市 · {r['city']}", f"auto:city:{r['city']}",
+               "SELECT id FROM photos WHERE city=?", (r["city"],))
+    for r in conn.execute(
+        """SELECT substr(COALESCE(taken_at,'0000'),1,4) y, COUNT(*) c FROM photos
+           WHERE taken_at IS NOT NULL GROUP BY y HAVING c>=10 ORDER BY y DESC LIMIT 10"""
+    ).fetchall():
+        ensure(f"{AUTO_PREFIX}{r['y']} 年回忆", f"auto:year:{r['y']}",
+               "SELECT id FROM photos WHERE substr(COALESCE(taken_at,'0000'),1,4)=?", (r["y"],))
+    tags = conn.execute(
+        "SELECT tags, COUNT(*) c FROM photos WHERE tags IS NOT NULL GROUP BY tags"
+    ).fetchall()
+    counter: dict = {}
+    for r in tags:
+        for t in json.loads(r["tags"]):
+            counter[t] = counter.get(t, 0) + r["c"]
+    for t, c in sorted(counter.items(), key=lambda x: -x[1])[:8]:
+        if c >= 5:
+            ensure(f"{AUTO_PREFIX}标签 · {t}", f"auto:tag:{t}",
+                   'SELECT id FROM photos WHERE tags LIKE ?', (f'%"{t}"%',))
+    conn.commit()
+    return {"ok": True, "created": created}
+
+
 # ---------------- 设置 ----------------
 
 @app.get("/api/settings")
@@ -675,7 +888,10 @@ def get_settings():
         "sem_source": db.get_setting("sem_source", config.SEM_SOURCE_DEFAULT),
         "sem_repo": db.get_setting("sem_repo", config.SEM_REPO_DEFAULT),
         "scene_labels": json.loads(db.get_setting("scene_labels") or "null") or config.DEFAULT_SCENE_LABELS,
+        "deepseek_key": db.get_setting("deepseek_key", ""),
         "sem": sem.status(),
+        "ocr": ocr.status(),
+        "geo": geo.status(),
     }
 
 
@@ -692,6 +908,8 @@ def set_settings(body: SettingsIn):
         conn = db._connect()
         conn.execute("UPDATE photos SET tags=NULL WHERE tags IS NOT NULL")
         conn.commit()
+    if body.deepseek_key is not None:
+        db.set_setting("deepseek_key", body.deepseek_key.strip())
     return {"ok": True, "note": "局域网开关需重启应用生效"}
 
 

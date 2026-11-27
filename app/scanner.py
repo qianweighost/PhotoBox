@@ -9,7 +9,7 @@ import threading
 import numpy as np
 from PIL import Image
 
-from . import config, db, faces, sem
+from . import config, db, faces, geo, sem, ocr as _ocr  # noqa: F401
 
 Image.MAX_IMAGE_PIXELS = 400_000_000
 
@@ -108,6 +108,23 @@ def _exif_info(img: Image.Image):
     return taken_at, camera, lat, lon
 
 
+_FN_DATE = re.compile(r"((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})[-_.T ]?(\d{2})?[-_.]?(\d{2})?[-_.]?(\d{2})?")
+
+
+def _date_from_filename(path: str) -> str | None:
+    """文件名形如 20241217-113252 / 2024-12-17_11.32.52 时解析拍摄时间（EXIF 缺失的兜底）。"""
+    m = _FN_DATE.search(os.path.basename(path))
+    if not m:
+        return None
+    y, mo, d, hh, mi, ss = m.groups()
+    try:
+        if int(mo) < 1 or int(mo) > 12 or int(d) < 1 or int(d) > 31:
+            return None
+        return f"{y}-{mo}-{d} {hh or '00'}:{mi or '00'}:{ss or '00'}"
+    except Exception:
+        return None
+
+
 def _scan(library: str) -> None:
     conn = db._connect()
     try:
@@ -142,6 +159,14 @@ def _scan(library: str) -> None:
                 conn.commit()
         conn.commit()
         faces.recluster()
+        # EXIF 缺失的照片：从文件名解析拍摄时间并回填（V0.3）
+        for r in conn.execute(
+            "SELECT id, path FROM photos WHERE taken_at IS NULL OR taken_at=''"
+        ).fetchall():
+            dt = _date_from_filename(r["path"])
+            if dt:
+                conn.execute("UPDATE photos SET taken_at=? WHERE id=?", (dt, r["id"]))
+        conn.commit()
         # 清理已消失的文件（外部删除的不再占索引）
         for r in conn.execute("SELECT id, path, thumb FROM photos").fetchall():
             if not os.path.exists(r["path"]):
@@ -249,6 +274,15 @@ def _index_one(conn, path: str, st: os.stat_result) -> None:
         # 语义向量 + 场景标签（模型就绪时）
         if sem.is_ready():
             _apply_sem(conn, pid, img)
+
+        # 城市/省份定位（边界数据就绪且有 GPS 时）
+        if lat is not None and lon is not None and geo.is_ready():
+            res = geo.locate(lat, lon)
+            if res:
+                conn.execute(
+                    "UPDATE photos SET city=?, province=? WHERE id=?",
+                    (res[0], res[1], pid),
+                )
 
 
 def _apply_sem(conn, pid: int, img: Image.Image) -> None:

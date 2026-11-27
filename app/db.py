@@ -64,8 +64,21 @@ def init_db() -> None:
         conn.execute("ALTER TABLE photos ADD COLUMN clip_emb BLOB")
     if "tags" not in cols:
         conn.execute("ALTER TABLE photos ADD COLUMN tags TEXT")
+    if "ocr_text" not in cols:
+        conn.execute("ALTER TABLE photos ADD COLUMN ocr_text TEXT")
+    if "city" not in cols:
+        conn.execute("ALTER TABLE photos ADD COLUMN city TEXT")
+    if "province" not in cols:
+        conn.execute("ALTER TABLE photos ADD COLUMN province TEXT")
     conn.executescript(
         """
+        CREATE TABLE IF NOT EXISTS diaries(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT,
+            content TEXT NOT NULL,
+            range_start TEXT, range_end TEXT,
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        );
         CREATE TABLE IF NOT EXISTS albums(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
