@@ -7,17 +7,28 @@ import subprocess
 import threading
 
 import numpy as np
-from PIL import Image
 
 from . import config, db, faces, geo, sem, ocr as _ocr  # noqa: F401
 
-Image.MAX_IMAGE_PIXELS = 400_000_000
+_Image = None
+_heif_ready = False
 
-try:
-    import pillow_heif
-    pillow_heif.register_heif_opener()
-except Exception:  # pragma: no cover
-    pass
+
+def _get_image():
+    """延迟加载 PIL（含 HEIF 插件），缩短进程启动时间。"""
+    global _Image, _heif_ready
+    if _Image is None:
+        from PIL import Image
+        Image.MAX_IMAGE_PIXELS = 400_000_000
+        _Image = Image
+    if not _heif_ready:
+        _heif_ready = True
+        try:
+            import pillow_heif
+            pillow_heif.register_heif_opener()
+        except Exception:
+            pass
+    return _Image
 
 _state = {"scanning": False, "progress": "", "cancel": False}
 _lock = threading.Lock()
@@ -66,7 +77,7 @@ def _reembed() -> None:
         done = 0
         for r in rows:
             try:
-                img = Image.open(r["path"])
+                img = _get_image().open(r["path"])
                 _apply_sem(conn, r["id"], img)
             except Exception:
                 pass
@@ -87,7 +98,7 @@ def _gps_to_deg(dms, ref):
         return None
 
 
-def _exif_info(img: Image.Image):
+def _exif_info(img):
     taken_at, camera, lat, lon = None, None, None, None
     try:
         exif = img.getexif()
@@ -228,7 +239,7 @@ def _index_one(conn, path: str, st: os.stat_result) -> None:
         thumb_rel = None
 
     if not is_video:
-        img = Image.open(path)
+        img = _get_image().open(path)
         img.load()
         w, h = img.size
         taken_at, camera, lat, lon = _exif_info(img)
@@ -285,7 +296,7 @@ def _index_one(conn, path: str, st: os.stat_result) -> None:
                 )
 
 
-def _apply_sem(conn, pid: int, img: Image.Image) -> None:
+def _apply_sem(conn, pid: int, img) -> None:
     from . import db
     img = img.convert("RGB")
     emb = sem.embed_image(img)
@@ -309,7 +320,7 @@ def _scene_labels() -> list:
     return config.DEFAULT_SCENE_LABELS
 
 
-def cv2_bgr(img: Image.Image) -> np.ndarray:
+def cv2_bgr(img) -> np.ndarray:
     rgb = img.convert("RGB")
     arr = np.asarray(rgb)
     import cv2
@@ -325,7 +336,8 @@ def _sha1(path: str) -> str:
     return h.hexdigest()
 
 
-def _dhash(img: Image.Image) -> str:
+def _dhash(img) -> str:
+    Image = _get_image()
     g = img.convert("L").resize((9, 8), Image.LANCZOS)
     a = np.asarray(g, dtype=np.int16)
     bits = (a[:, 1:] > a[:, :-1]).flatten()

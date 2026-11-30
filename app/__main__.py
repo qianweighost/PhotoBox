@@ -1,27 +1,103 @@
 # -*- coding: utf-8 -*-
-"""PhotoBox 入口：python -m app"""
+"""PhotoBox 入口：python -m app / 打包后 exe。
+
+一键启动：
+- 无命令行窗口（打包时 console=False）；stdout/stderr 重定向到 data/photobox.log
+- 若已有实例在监听，直接打开浏览器并退出（不报错、不占第二个端口）
+- 等服务真正就绪再打开浏览器，避免"无法访问"的假死观感
+"""
+import os
+import socket
+import sys
 import threading
 import time
 import webbrowser
 
-import uvicorn
+# windowed 模式下 sys.stdout/stderr 可能为 None，先兜底再重定向到日志
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w")
 
 from . import config, db
-from .server import app as fastapi_app
+
+
+def _setup_log() -> None:
+    try:
+        log_path = os.path.join(config.data_dir(), "photobox.log")
+        f = open(log_path, "a", encoding="utf-8", buffering=1)
+        sys.stdout = f
+        sys.stderr = f
+    except Exception:
+        pass
+
+
+def _port_open(port: int) -> bool:
+    s = socket.socket()
+    s.settimeout(0.3)
+    try:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+    finally:
+        s.close()
+
+
+def _wait_ready(port: int, timeout: float = 30.0) -> bool:
+    import urllib.request
+    deadline = time.monotonic() + timeout
+    url = f"http://127.0.0.1:{port}/api/status"
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return False
+
+
+def _open_browser(port: int) -> None:
+    try:
+        webbrowser.open(f"http://127.0.0.1:{port}/")
+    except Exception as e:
+        print(f"[warn] open browser failed: {e}")
 
 
 def main() -> None:
+    _setup_log()
+    port = config.PORT
+
+    # 已有实例：直接复用，秒开浏览器后退出
+    if _port_open(port):
+        _open_browser(port)
+        print("[info] existing instance detected, browser opened")
+        return
+
+    # 尽早导入服务：真正的端口监听在 uvicorn.run 之后
+    import uvicorn
+    from .server import app as fastapi_app
+
     db.init_db()
     host = config.HOST
     if db.get_setting("lan_bind", "0") == "1":
         host = "0.0.0.0"
 
-    def _open_browser():
-        time.sleep(1.2)
-        webbrowser.open(f"http://127.0.0.1:{config.PORT}/")
+    def _serve():
+        try:
+            uvicorn.run(fastapi_app, host=host, port=port, log_level="warning",
+                        access_log=False)
+        except Exception:
+            import traceback
+            traceback.print_exc()
 
-    threading.Thread(target=_open_browser, daemon=True).start()
-    uvicorn.run(fastapi_app, host=host, port=config.PORT, log_level="warning")
+    threading.Thread(target=_serve, daemon=True).start()
+    if _wait_ready(port):
+        _open_browser(port)
+    else:
+        print("[error] server did not become ready in time")
+    # 保持进程存活（守护线程需主线程阻塞）
+    while True:
+        time.sleep(3600)
 
 
 if __name__ == "__main__":

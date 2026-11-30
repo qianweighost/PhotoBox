@@ -10,8 +10,10 @@ $stage = Join-Path $env:TEMP ("PhotoBoxSetup_" + [guid]::NewGuid().ToString('N')
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Write-Host "Build stage: $stage"
 
-# 1. payload.zip = dist + uninstall.bat
+# 1. payload.zip = dist + uninstall.bat（排除 data/，避免把测试数据库带进安装包覆盖用户真实索引）
 Copy-Item -Path $dist -Destination (Join-Path $stage 'PhotoBox') -Recurse -Force
+$stageData = Join-Path $stage 'PhotoBox\data'
+if (Test-Path $stageData) { Remove-Item -LiteralPath $stageData -Recurse -Force }
 Copy-Item -Path (Join-Path $PSScriptRoot 'uninstall.bat') -Destination (Join-Path $stage 'PhotoBox\uninstall.bat') -Force
 $payload = Join-Path $stage 'payload.zip'
 Write-Host 'Compressing payload (about 400 MB, this takes a minute)...'

@@ -7,9 +7,6 @@
 import json
 import threading
 
-import numpy as np
-from PIL import Image
-
 from . import config, db
 
 _state = {
@@ -48,8 +45,9 @@ def status() -> dict:
     }
 
 
-def recognize(img: Image.Image) -> list[dict]:
+def recognize(img) -> list[dict]:
     """返回 [{"text":..,"score":..}]，按阅读顺序。"""
+    import numpy as np
     eng = _get_engine()
     if not eng:
         raise RuntimeError(_engine_err or "OCR 引擎不可用")
@@ -95,6 +93,7 @@ def _batch() -> None:
             if _state["cancel"]:
                 break
             try:
+                from PIL import Image
                 img = Image.open(r["path"])
                 texts = recognize(img)
                 txt = "\n".join(t["text"] for t in texts if t["text"].strip())

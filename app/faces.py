@@ -1,12 +1,20 @@
 # -*- coding: utf-8 -*-
 """人脸检测（YuNet）+ 特征提取（ArcFace w600k_r50）+ 聚类。"""
 import numpy as np
-import cv2
 
 from . import config
 
 _det = None
 _rec = None
+_cv2 = None
+
+
+def _get_cv2():
+    global _cv2
+    if _cv2 is None:
+        import cv2
+        _cv2 = cv2
+    return _cv2
 
 # ArcFace 112x112 标准 5 点模板（双眼、鼻、双嘴角）
 DST_5PT = np.array(
@@ -23,6 +31,7 @@ DST_5PT = np.array(
 
 def load_models() -> None:
     global _det, _rec
+    cv2 = _get_cv2()
     if _det is None:
         _det = cv2.FaceDetectorYN.create(
             config.YOUNET, "", (config.FACE_DET_SIZE, config.FACE_DET_SIZE),
@@ -38,6 +47,7 @@ def detect_faces(bgr: np.ndarray):
     h, w = bgr.shape[:2]
     scale = min(1.0, config.FACE_DET_SIZE / max(h, w))
     if scale < 1.0:
+        cv2 = _get_cv2()
         small = cv2.resize(bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
     else:
         small = bgr
@@ -65,6 +75,7 @@ def detect_faces(bgr: np.ndarray):
 def align_face(bgr: np.ndarray, kps: np.ndarray) -> np.ndarray:
     """5 点相似变换对齐为 112x112，返回 ArcFace 输入张量 (1,3,112,112)。"""
     M = _similarity_transform(kps.astype(np.float32), DST_5PT)
+    cv2 = _get_cv2()
     aligned = cv2.warpAffine(bgr, M, (112, 112), flags=cv2.INTER_LINEAR, borderValue=0)
     blob = aligned.astype(np.float32)
     blob = (blob - 127.5) / 127.5
@@ -76,6 +87,7 @@ def _similarity_transform(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
     """5 点相似变换（旋转+均匀缩放+平移），返回 2x3 仿射矩阵（warpAffine 约定）。"""
     s = src.reshape(-1, 1, 2).astype(np.float64)
     d = dst.reshape(-1, 1, 2).astype(np.float64)
+    cv2 = _get_cv2()
     M, _ = cv2.estimateAffinePartial2D(s, d, method=cv2.LMEDS)
     if M is None:
         raise RuntimeError("相似变换估计失败")

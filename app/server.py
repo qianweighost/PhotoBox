@@ -5,7 +5,6 @@ import os
 import shutil
 from datetime import datetime
 
-import numpy as np
 from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -321,6 +320,7 @@ def semantic(q: str, limit: int = 60):
     if not rows:
         return []
     # 向量化：全部向量堆叠后一次矩阵乘（万张级从秒级降到毫秒级）
+    import numpy as np
     mat = np.stack([np.frombuffer(r["clip_emb"], dtype=np.float32) for r in rows])
     scores = mat @ qvec
     order = np.argsort(-scores)[:limit]
@@ -580,6 +580,7 @@ def _hamming_groups(phashes: dict[int, str], threshold: int = 6) -> list[list[in
     n = len(ids)
     if n < 2:
         return []
+    import numpy as np
     B = np.stack([
         np.array([(int(v, 16) >> k) & 1 for k in range(63, -1, -1)], dtype=np.int8)
         for v in phashes.values()
