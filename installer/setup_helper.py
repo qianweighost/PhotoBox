@@ -46,6 +46,56 @@ def make_shortcut(exe_path, workdir, ico_path):
     lnk.Save()
 
 
+def _tray_ok() -> bool:
+    """检测 PhotoBox 的托盘图标窗口是否真的建起来了。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        u = ctypes.windll.user32
+        k = ctypes.windll.kernel32
+        found = [False]
+
+        cb_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def proc(hwnd, _):
+            cls = ctypes.create_unicode_buffer(128)
+            u.GetClassNameW(hwnd, cls, 128)
+            if "SystemTrayIcon" not in cls.value:
+                return True
+            pid = wintypes.DWORD()
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            hp = k.OpenProcess(0x1000, False, pid.value)
+            if hp:
+                buf = ctypes.create_unicode_buffer(512)
+                size = wintypes.DWORD(512)
+                if k.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(size)):
+                    if os.path.basename(buf.value).lower() == "photobox.exe":
+                        found[0] = True
+                k.CloseHandle(hp)
+            return not found[0]
+
+        u.EnumWindows(cb_type(proc), 0)
+        return found[0]
+    except Exception:
+        log("tray check failed:\n" + traceback.format_exc())
+        return False
+
+
+def _refresh_tray() -> None:
+    """通知资源管理器重建通知区域，解决升级后托盘图标偶发消失。"""
+    try:
+        import ctypes
+
+        u = ctypes.windll.user32
+        u.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "TraySettings", 0x0002, 3000, None)
+        # 让托盘程序重新注册图标：解决强制结束旧实例后新图标不显示的问题
+        msg = u.RegisterWindowMessageW("TaskbarCreated")
+        u.SendMessageTimeoutW(0xFFFF, msg, 0, 0, 0x0002, 3000, None)
+    except Exception:
+        log("tray refresh failed:\n" + traceback.format_exc())
+
+
 def run():
     log("=== setup start ===")
     src_dir = here()
@@ -87,9 +137,33 @@ def run():
     import subprocess
 
     creation = 0x00000008  # DETACHED_PROCESS
-    subprocess.Popen([exe_path], cwd=os.path.dirname(exe_path),
-                     creationflags=creation, close_fds=True)
+
+    def launch():
+        return subprocess.Popen([exe_path], cwd=os.path.dirname(exe_path),
+                                creationflags=creation, close_fds=True)
+
+    launch()
     log("launched PhotoBox.exe")
+
+    # 4. 托盘兜底：升级时旧实例被强制结束，通知区域偶尔不显示新图标
+    import time
+    time.sleep(4)
+    _refresh_tray()
+    log("tray refresh broadcast done")
+    time.sleep(2)
+    if not _tray_ok():
+        log("tray still missing, relaunching app once")
+        try:
+            subprocess.run(["taskkill", "/IM", "PhotoBox.exe", "/F"],
+                           capture_output=True, timeout=15)
+        except Exception:
+            pass
+        time.sleep(1.5)
+        launch()
+        time.sleep(3)
+        log("tray after relaunch: %s" % _tray_ok())
+    else:
+        log("tray icon confirmed")
     log("=== setup done ===")
 
 
