@@ -13,7 +13,7 @@ hiddenimports += ['pyclipper', 'yaml']
 tmp_ret = collect_all('pystray')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 hiddenimports += ['win32api', 'win32con', 'win32gui', 'win32com', 'win32com.client',
-                  'pythoncom', 'pywintypes']
+                  'win32com.client.dynamic', 'win32com.shell', 'pythoncom', 'pywintypes']
 
 
 a = Analysis(

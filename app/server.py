@@ -83,6 +83,7 @@ def status():
     albums = conn.execute("SELECT COUNT(*) c FROM albums").fetchone()["c"]
     trash = conn.execute("SELECT COUNT(*) c FROM trash").fetchone()["c"]
     sem_n = conn.execute("SELECT COUNT(*) c FROM photos WHERE clip_emb IS NOT NULL").fetchone()["c"]
+    libs = db.list_libraries()
     return {
         "version": config.VERSION,
         "photos": photos,
@@ -91,7 +92,8 @@ def status():
         "albums": albums,
         "trash": trash,
         "sem_indexed": sem_n,
-        "library": db.get_setting("library", ""),
+        "library": libs[0]["path"] if libs else "",
+        "libraries": libs,
         "scanning": scanner.state(),
         "reembedding": scanner._reembeding["on"],
         "sem": sem.status(),
@@ -124,34 +126,186 @@ def task_clear():
     return {"ok": True}
 
 
+# ---------------- 照片库（多文件夹，各自独立扫描/检索/移除） ----------------
+
+@app.get("/api/libraries")
+def libraries():
+    return {
+        "libraries": db.list_libraries(),
+        "scanning": scanner.state(),
+        "total": sum(L["count"] for L in db.list_libraries()),
+    }
+
+
+@app.get("/api/fs/roots")
+def fs_roots():
+    """盘符与常用目录，供「添加文件夹」浏览器起点。"""
+    import string
+    roots = []
+    for ch in string.ascii_uppercase:
+        p = f"{ch}:\\"
+        if not os.path.exists(p):
+            continue
+        item = {"path": p, "label": f"{ch}: 盘"}
+        try:
+            u = shutil.disk_usage(p)
+            item["free_gb"] = round(u.free / 2**30, 1)
+            item["total_gb"] = round(u.total / 2**30, 1)
+        except Exception:
+            pass
+        roots.append(item)
+    home = os.path.expanduser("~")
+    quick = []
+    seen = set()
+    for label, subs in (
+        ("用户目录", ("",)),
+        ("图片", ("Pictures", "图片")),
+        ("桌面", ("Desktop", "桌面")),
+        ("下载", ("Downloads", "下载")),
+        ("文档", ("Documents", "文档")),
+        ("视频", ("Videos", "视频")),
+    ):
+        for sub in subs:
+            p = os.path.join(home, sub) if sub else home
+            if os.path.isdir(p) and p.lower() not in seen:
+                seen.add(p.lower())
+                quick.append({"path": p, "label": label})
+                break
+    added = [L["path"] for L in db.list_libraries()]
+    return {"roots": roots, "quick": quick, "added": added}
+
+
+@app.get("/api/fs/list")
+def fs_list(path: str):
+    """列出某个目录下的子文件夹（只列目录，用于选择照片库文件夹）。"""
+    if not path:
+        return JSONResponse({"error": "缺少路径"}, status_code=400)
+    p = os.path.normpath(path)
+    if not os.path.isdir(p):
+        return JSONResponse({"error": f"目录不存在：{p}"}, status_code=400)
+    dirs = []
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                try:
+                    if not e.is_dir(follow_symlinks=False):
+                        continue
+                    n = e.name
+                    if n.startswith((".", "$")) or n == config.TRASH_DIR_NAME:
+                        continue
+                    try:
+                        if e.stat(follow_symlinks=False).st_file_attributes & 0x2:  # 隐藏
+                            continue
+                    except Exception:
+                        pass
+                    dirs.append({"name": n, "path": os.path.join(p, n)})
+                except OSError:
+                    continue
+    except PermissionError:
+        return JSONResponse({"error": f"没有访问权限：{p}"}, status_code=403)
+    except OSError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    dirs.sort(key=lambda x: x["name"].lower())
+    is_drive = len(p) <= 3 and p[1:2] == ":"
+    parent = "" if is_drive else (os.path.dirname(p.rstrip("\\/")) or "")
+    return {
+        "path": p,
+        "parent": "" if parent == p else parent,
+        "dirs": dirs,
+        "added": [L["path"] for L in db.list_libraries()],
+    }
+
+
+class LibraryAddIn(BaseModel):
+    path: str | None = None
+    scan: bool = True
+
+
+@app.post("/api/libraries")
+def library_add(body: LibraryAddIn):
+    lid, err = db.add_library(body.path or "")
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
+    L = db.get_library(lid)
+    started = scanner.start_scan(L["path"], lid) if body.scan else False
+    return {"ok": True, "id": lid, "library": L, "scanning_started": started}
+
+
+@app.post("/api/libraries/{lid}/scan")
+def library_scan(lid: int):
+    L = db.get_library(lid)
+    if not L:
+        return JSONResponse({"error": "该文件夹不在库中"}, status_code=404)
+    if not os.path.isdir(L["path"]):
+        return JSONResponse({"error": f"目录不存在（移动硬盘未接入？）：{L['path']}"}, status_code=400)
+    return {"ok": True, "scanning_started": scanner.start_scan(L["path"], lid)}
+
+
+@app.post("/api/libraries/{lid}/open")
+def library_open(lid: int):
+    """在资源管理器中打开该文件夹。"""
+    L = db.get_library(lid)
+    if not L:
+        return JSONResponse({"error": "该文件夹不在库中"}, status_code=404)
+    if not os.path.isdir(L["path"]):
+        return JSONResponse({"error": f"目录不存在：{L['path']}"}, status_code=400)
+    try:
+        os.startfile(L["path"])  # noqa: S606  Windows 原生打开
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+    return {"ok": True}
+
+
+@app.delete("/api/libraries/{lid}")
+def library_remove(lid: int):
+    """从库中移除文件夹：只删索引与缩略图，不动磁盘文件。"""
+    L = db.get_library(lid)
+    if not L:
+        return JSONResponse({"error": "该文件夹不在库中"}, status_code=404)
+    if scanner.is_scanning():
+        return JSONResponse({"error": "正在扫描，请等扫描结束后再移除"}, status_code=409)
+    n = db.remove_library(lid)
+    return {"ok": True, "removed_photos": n, "path": L["path"]}
+
+
 @app.post("/api/library")
 def set_library(body: LibraryIn):
-    path = os.path.normpath(body.path.strip())
-    if not os.path.isdir(path):
-        return JSONResponse({"error": f"目录不存在: {path}"}, status_code=400)
-    db.set_setting("library", path)
-    started = scanner.start_scan(path)
-    return {"ok": True, "scanning_started": started, "library": path}
+    """兼容旧接口：等价于添加一个文件夹并扫描。"""
+    lid, err = db.add_library(body.path)
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
+    L = db.get_library(lid)
+    return {"ok": True, "id": lid, "scanning_started": scanner.start_scan(L["path"], lid), "library": L["path"]}
 
 
 @app.post("/api/scan")
-def rescan(force: bool = False):
-    lib = db.get_setting("library", "")
-    if not lib:
-        return JSONResponse({"error": "未设置照片库"}, status_code=400)
+def rescan(force: bool = False, library: int | None = None):
+    if library:
+        return library_scan(library)
+    libs = db.list_libraries()
+    if not libs:
+        return JSONResponse({"error": "还没有添加照片库文件夹"}, status_code=400)
     if force:
         conn = db._connect()
         conn.execute("DELETE FROM faces")
         conn.execute("DELETE FROM clusters")
         conn.execute("UPDATE photos SET size=0")
         conn.commit()
-    return {"ok": True, "scanning_started": scanner.start_scan(lib)}
+    return {"ok": True, "scanning_started": scanner.start_scan_all()}
 
 
 @app.post("/api/scan/stop")
 def stop_scan():
     scanner.cancel_scan()
     return {"ok": True}
+
+
+def _rescan_path(path: str) -> bool:
+    """按路径找到所属文件夹库并只重扫这一库。"""
+    for L in db.list_libraries():
+        if db._under(path, L["path"]) and L["exists"]:
+            return scanner.start_scan(L["path"], L["id"])
+    return False
 
 
 @app.post("/api/recluster")
@@ -176,9 +330,13 @@ def photos(
     year: str | None = None,
     video: int | None = None,
     recent: bool = False,
+    library: int | None = None,
 ):
     conn = db._connect()
     where, args = [], []
+    if library:
+        where.append("p.library_id=?")
+        args.append(library)
     if person:
         where.append("p.id IN (SELECT photo_id FROM faces WHERE cluster_id=?)")
         args.append(person)
@@ -334,12 +492,18 @@ def places():
 # ---------------- 语义搜索 / 模型管理 ----------------
 
 @app.get("/api/semantic")
-def semantic(q: str, limit: int = 60):
+def semantic(q: str, limit: int = 60, library: int | None = None):
     if not sem.is_ready():
         return JSONResponse({"error": "语义模型未安装", "need_install": True}, status_code=400)
     conn = db._connect()
     qvec = sem.embed_text(q)
-    rows = conn.execute("SELECT id, clip_emb FROM photos WHERE clip_emb IS NOT NULL").fetchall()
+    if library:
+        rows = conn.execute(
+            "SELECT id, clip_emb FROM photos WHERE clip_emb IS NOT NULL AND library_id=?",
+            (library,),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT id, clip_emb FROM photos WHERE clip_emb IS NOT NULL").fetchall()
     if not rows:
         return []
     # 向量化：全部向量堆叠后一次矩阵乘（万张级从秒级降到毫秒级）
@@ -387,16 +551,17 @@ def sem_reembed():
 # ---------------- 搜索（文本 + 语义混合） ----------------
 
 @app.get("/api/search")
-def search(q: str, offset: int = 0, limit: int = 100):
+def search(q: str, offset: int = 0, limit: int = 100, library: int | None = None):
     conn = db._connect()
     like = f"%{q}%"
+    lib_sql, lib_args = ("AND library_id=?", (library,)) if library else ("", ())
     rows = conn.execute(
-        """SELECT * FROM photos WHERE path LIKE ? OR camera LIKE ?
+        f"""SELECT * FROM photos WHERE (path LIKE ? OR camera LIKE ?
            OR (taken_at IS NOT NULL AND taken_at LIKE ?)
            OR (ocr_text IS NOT NULL AND ocr_text LIKE ?)
-           OR (city IS NOT NULL AND city LIKE ?)
+           OR (city IS NOT NULL AND city LIKE ?)) {lib_sql}
            ORDER BY COALESCE(taken_at,'') DESC LIMIT ? OFFSET ?""",
-        (like, like, like, like, like, limit, offset),
+        (like, like, like, like, like, *lib_args, limit, offset),
     ).fetchall()
     return _clean_rows(rows)
 
@@ -487,10 +652,21 @@ class TrashIn(BaseModel):
     photo_ids: list[int]
 
 
+def _trash_dir_for(conn, pid: int) -> str:
+    """回收站放在照片所属文件夹库下的 PhotoBox-回收站。"""
+    row = conn.execute(
+        "SELECT l.path lib, p.path own FROM photos p LEFT JOIN libraries l ON l.id=p.library_id"
+        " WHERE p.id=?", (pid,)
+    ).fetchone()
+    root = (row["lib"] if row else "") or (os.path.dirname(row["own"]) if row and row["own"] else "")
+    if not root:
+        root = db.first_library_path()
+    return os.path.join(root, config.TRASH_DIR_NAME)
+
+
 @app.post("/api/photos/trash")
 def trash_photos(body: TrashIn):
     """移入库内 PhotoBox-回收站（可还原，不直接删除）。"""
-    lib = db.get_setting("library", "")
     conn = db._connect()
     moved = []
     for pid in body.photo_ids:
@@ -498,7 +674,7 @@ def trash_photos(body: TrashIn):
         if not row:
             continue
         src = row["path"]
-        dst_dir = os.path.join(lib, config.TRASH_DIR_NAME)
+        dst_dir = _trash_dir_for(conn, pid)
         os.makedirs(dst_dir, exist_ok=True)
         dst = os.path.join(dst_dir, os.path.basename(src))
         i = 1
@@ -554,7 +730,7 @@ def trash_restore(tid: int):
         return JSONResponse({"error": str(e)}, status_code=500)
     conn.execute("DELETE FROM trash WHERE id=?", (tid,))
     conn.commit()
-    scanner.start_scan(db.get_setting("library", ""))
+    _rescan_path(dst)
     return {"ok": True, "restored_to": dst}
 
 
@@ -578,9 +754,9 @@ def trash_purge(tid: int):
 
 @app.post("/api/upload")
 def upload(file: UploadFile = File(...)):
-    lib = db.get_setting("library", "")
+    lib = db.first_library_path()
     if not lib:
-        return JSONResponse({"error": "未设置照片库"}, status_code=400)
+        return JSONResponse({"error": "还没有添加照片库文件夹"}, status_code=400)
     dst_dir = os.path.join(lib, config.UPLOAD_DIR_NAME)
     os.makedirs(dst_dir, exist_ok=True)
     name = os.path.basename(file.filename or "upload.bin")
@@ -592,7 +768,7 @@ def upload(file: UploadFile = File(...)):
         i += 1
     with open(dst, "wb") as f:
         shutil.copyfileobj(file.file, f)
-    scanner.start_scan(lib)
+    _rescan_path(dst)
     return {"ok": True, "saved": os.path.basename(dst)}
 
 
@@ -664,7 +840,6 @@ def duplicates_merge(body: MergeIn):
     keep = conn.execute("SELECT path FROM photos WHERE id=?", (body.keep_id,)).fetchone()
     if not keep:
         return JSONResponse({"error": "keep_id 不存在"}, status_code=400)
-    lib = db.get_setting("library", "")
     moved, failed = [], []
     for pid in body.remove_ids:
         if pid == body.keep_id:
@@ -680,7 +855,7 @@ def duplicates_merge(body: MergeIn):
                 failed.append({"path": src, "error": str(e)})
                 continue
         else:
-            dst_dir = os.path.join(lib, config.TRASH_DIR_NAME)
+            dst_dir = _trash_dir_for(conn, pid)
             os.makedirs(dst_dir, exist_ok=True)
             dst = os.path.join(dst_dir, os.path.basename(src))
             i = 1
@@ -907,7 +1082,8 @@ def albums_generate():
 @app.get("/api/settings")
 def get_settings():
     return {
-        "library": db.get_setting("library", ""),
+        "library": db.first_library_path(),
+        "libraries": db.list_libraries(),
         "lan_bind": db.get_setting("lan_bind", "0") == "1",
         "sem_source": db.get_setting("sem_source", config.SEM_SOURCE_DEFAULT),
         "sem_repo": db.get_setting("sem_repo", config.SEM_REPO_DEFAULT),

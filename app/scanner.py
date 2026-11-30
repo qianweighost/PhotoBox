@@ -45,17 +45,36 @@ def is_scanning() -> bool:
     return _state["scanning"]
 
 
-def start_scan(library: str) -> bool:
+def start_scan(library: str, library_id: int | None = None) -> bool:
+    """扫描单个文件夹库。"""
+    return _start([(library_id, library)])
+
+
+def start_scan_all() -> bool:
+    """扫描全部库（逐个串行，一个任务里汇报）。"""
+    libs = [L for L in db.list_libraries() if L["exists"]]
+    if not libs:
+        return False
+    return _start([(L["id"], L["path"]) for L in libs])
+
+
+def _start(jobs: list) -> bool:
     global _task_id
     with _lock:
-        if _state["scanning"]:
+        if _state["scanning"] or not jobs:
             return False
         _state["scanning"] = True
         _state["cancel"] = False
-        _task_id = tasks.start("scan", f"扫描照片库：{os.path.basename(library) or library}")
-        tasks.event(_task_id, f"库路径：{library}")
-    t = threading.Thread(target=_scan, args=(library,), daemon=True)
-    t.start()
+        _state["progress"] = "准备中…"
+        if len(jobs) == 1:
+            base = os.path.basename(jobs[0][1]) or jobs[0][1]
+            _task_id = tasks.start("scan", f"扫描文件夹：{base}")
+            tasks.event(_task_id, f"路径：{jobs[0][1]}")
+        else:
+            _task_id = tasks.start("scan", f"扫描全部 {len(jobs)} 个文件夹")
+            for lid, p in jobs:
+                tasks.event(_task_id, f"待扫描：{p}")
+    threading.Thread(target=_scan, args=(jobs,), daemon=True).start()
     return True
 
 
@@ -151,47 +170,97 @@ def _date_from_filename(path: str) -> str | None:
         return None
 
 
-def _scan(library: str) -> None:
+def _walk(library: str) -> list:
+    files = []
+    for root, dirs, names in os.walk(library):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "$")) and d != config.TRASH_DIR_NAME]
+        for n in names:
+            if os.path.splitext(n)[1].lower() in config.MEDIA_EXTS:
+                files.append(os.path.join(root, n))
+    files.sort()
+    return files
+
+
+def _cleanup_library(conn, library_id: int | None, library: str) -> int:
+    """删除本库索引中磁盘上已不存在的文件（只动本库，避免误删离线盘的索引）。"""
+    if library_id:
+        rows = conn.execute(
+            "SELECT id, path, thumb FROM photos WHERE library_id=?", (library_id,)
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, path, thumb FROM photos WHERE library_id IS NULL AND path LIKE ?",
+            (library.rstrip("\\/") + "\\%",),
+        ).fetchall()
+    gone = 0
+    for r in rows:
+        if not os.path.exists(r["path"]):
+            conn.execute("DELETE FROM faces WHERE photo_id=?", (r["id"],))
+            conn.execute("DELETE FROM album_items WHERE photo_id=?", (r["id"],))
+            conn.execute("DELETE FROM photos WHERE id=?", (r["id"],))
+            if r["thumb"]:
+                try:
+                    os.remove(os.path.join(config.THUMB_DIR, r["thumb"]))
+                except OSError:
+                    pass
+            gone += 1
+    return gone
+
+
+def _scan(jobs: list) -> None:
     conn = db._connect()
     try:
-        files = []
-        for root, dirs, names in os.walk(library):
-            dirs[:] = [d for d in dirs if not d.startswith((".", "$")) and d != config.TRASH_DIR_NAME]
-            for n in names:
-                if os.path.splitext(n)[1].lower() in config.MEDIA_EXTS:
-                    files.append(os.path.join(root, n))
-        files.sort()
-        total = len(files)
-        done = 0
-        indexed = skipped = 0
+        walked = []
+        total = 0
+        for lid, lib in jobs:
+            files = _walk(lib)
+            walked.append((lid, lib, files))
+            total += len(files)
+        if len(jobs) > 1:
+            tasks.event(_task_id, f"{len(jobs)} 个文件夹，共 {total} 个媒体文件")
         tasks.update(_task_id, total=total)
-        tasks.event(_task_id, f"发现 {total} 个媒体文件")
-        for path in files:
+        done = indexed = skipped = 0
+        for lid, lib, files in walked:
             if _state["cancel"]:
                 break
-            done += 1
-            _state["progress"] = f"{done}/{total}"
-            tasks.update(_task_id, done=done, current=os.path.basename(path))
-            try:
-                st = os.stat(path)
-            except OSError:
-                continue
-            row = conn.execute(
-                "SELECT id, size, mtime FROM photos WHERE path=?", (path,)
-            ).fetchone()
-            if row and row["size"] == st.st_size and abs(row["mtime"] - st.st_mtime) < 1:
-                continue
-            try:
-                _index_one(conn, path, st)
-                indexed += 1
-                tasks.event(_task_id, f"已索引：{os.path.basename(path)}")
-            except Exception as e:
-                skipped += 1
-                _state["progress"] = f"{done}/{total} (跳过1张: {type(e).__name__})"
-                tasks.event(_task_id, f"跳过 {os.path.basename(path)}：{type(e).__name__}", "warn")
-            if done % 5 == 0:
-                conn.commit()
-        conn.commit()
+            tasks.event(_task_id, f"📁 {lib}（{len(files)} 个文件）")
+            for path in files:
+                if _state["cancel"]:
+                    break
+                done += 1
+                _state["progress"] = f"{done}/{total}"
+                tasks.update(_task_id, done=done, current=os.path.basename(path))
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                row = conn.execute(
+                    "SELECT id, size, mtime FROM photos WHERE path=?", (path,)
+                ).fetchone()
+                if row and row["size"] == st.st_size and abs(row["mtime"] - st.st_mtime) < 1:
+                    if lid:
+                        conn.execute(
+                            "UPDATE photos SET library_id=? WHERE id=? AND library_id IS NULL",
+                            (lid, row["id"]),
+                        )
+                    continue
+                try:
+                    _index_one(conn, path, st, lid)
+                    indexed += 1
+                    tasks.event(_task_id, f"已索引：{os.path.basename(path)}")
+                except Exception as e:
+                    skipped += 1
+                    _state["progress"] = f"{done}/{total} (跳过1张: {type(e).__name__})"
+                    tasks.event(_task_id, f"跳过 {os.path.basename(path)}：{type(e).__name__}", "warn")
+                if done % 5 == 0:
+                    conn.commit()
+            conn.commit()
+            gone = _cleanup_library(conn, lid, lib)
+            conn.commit()
+            if lid:
+                db.touch_library(lid)
+            if gone:
+                tasks.event(_task_id, f"清理已不存在的记录 {gone} 条", "warn")
         tasks.event(_task_id, f"索引完成：新增/更新 {indexed} 张，跳过 {skipped} 张，正在聚类人脸…")
         faces.recluster()
         # EXIF 缺失的照片：从文件名解析拍摄时间并回填（V0.3）
@@ -201,18 +270,6 @@ def _scan(library: str) -> None:
             dt = _date_from_filename(r["path"])
             if dt:
                 conn.execute("UPDATE photos SET taken_at=? WHERE id=?", (dt, r["id"]))
-        conn.commit()
-        # 清理已消失的文件（外部删除的不再占索引）
-        for r in conn.execute("SELECT id, path, thumb FROM photos").fetchall():
-            if not os.path.exists(r["path"]):
-                conn.execute("DELETE FROM faces WHERE photo_id=?", (r["id"],))
-                conn.execute("DELETE FROM album_items WHERE photo_id=?", (r["id"],))
-                conn.execute("DELETE FROM photos WHERE id=?", (r["id"],))
-                if r["thumb"]:
-                    try:
-                        os.remove(os.path.join(config.THUMB_DIR, r["thumb"]))
-                    except OSError:
-                        pass
         conn.commit()
         _state["progress"] = f"完成 {done} 张"
         status = "cancelled" if _state["cancel"] else "done"
@@ -252,7 +309,7 @@ def _ffmpeg_meta(path: str, thumb_abs: str) -> tuple:
     return dur, ok
 
 
-def _index_one(conn, path: str, st: os.stat_result) -> None:
+def _index_one(conn, path: str, st: os.stat_result, library_id: int | None = None) -> None:
     ext = os.path.splitext(path)[1].lower()
     is_video = ext in config.VIDEO_EXTS
     img = None
@@ -264,8 +321,15 @@ def _index_one(conn, path: str, st: os.stat_result) -> None:
     if old:
         pid, thumb_rel = old["id"], old["thumb"]
     else:
-        pid = conn.execute("INSERT INTO photos(path) VALUES(?)", (path,)).lastrowid
+        pid = conn.execute(
+            "INSERT INTO photos(path, library_id) VALUES(?,?)", (path, library_id)
+        ).lastrowid
         thumb_rel = None
+    if library_id:
+        conn.execute(
+            "UPDATE photos SET library_id=? WHERE id=? AND (library_id IS NULL OR library_id<>?)",
+            (library_id, pid, library_id),
+        )
 
     if not is_video:
         img = _get_image().open(path)

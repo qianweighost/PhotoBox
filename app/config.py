@@ -58,7 +58,7 @@ def ffmpeg_path() -> str:
         return "ffmpeg"
 
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 HOST = os.environ.get("PHOTOBOX_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PHOTOBOX_PORT", "8686"))

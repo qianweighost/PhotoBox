@@ -17,6 +17,20 @@ aside{width:var(--side);background:var(--card);border-right:1px solid #e5e7eb;pa
 .nav.active{background:#e8effd;color:var(--accent);font-weight:600}
 .nav .ic{width:18px;text-align:center}
 .nav .n{margin-left:auto;font-size:11px;color:var(--sub)}
+.nav .ln{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:104px}
+.librow{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid #e5e7eb;border-radius:10px;margin-bottom:10px;font-size:13px;background:#fbfcfe}
+.librow .nm{font-weight:600;font-size:13.5px}
+.librow .pt{font-size:12px;color:var(--sub);word-break:break-all;margin-top:2px}
+.librow .meta{min-width:0;flex:1}
+#fsModal{position:fixed;inset:0;background:rgba(10,12,16,.5);display:none;z-index:60;align-items:center;justify-content:center}
+#fsModal.on{display:flex}
+.fsbox{background:#fff;border-radius:14px;width:min(700px,94vw);height:min(600px,88vh);display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.fsrow{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:8px;cursor:pointer;font-size:13px}
+.fsrow:hover{background:#eef4ff}
+.fsrow .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fsrow .tag{font-size:11px;color:#059669;background:#e7f7ef;border-radius:99px;padding:2px 8px}
+.fsdrive{display:inline-flex;align-items:center;gap:6px;border:1px solid #e5e7eb;border-radius:99px;padding:5px 12px;margin:0 8px 8px 0;font-size:12.5px;cursor:pointer}
+.fsdrive:hover{border-color:var(--accent);color:var(--accent)}
 #main{flex:1;min-width:0;padding:20px 26px}
 #topbar{display:flex;align-items:center;gap:12px;margin-bottom:16px}
 #title{font-size:20px;font-weight:700}
@@ -104,8 +118,9 @@ aside{width:var(--side);background:var(--card);border-right:1px solid #e5e7eb;pa
 <body>
 <aside>
   <div class="logo">Photo<span>Box</span></div>
-  <div class="sec">照片</div>
-  <div class="nav active" data-view="timeline"><span class="ic">🖼️</span>图库</div>
+  <div class="sec">照片库</div>
+  <div class="nav active" data-view="timeline"><span class="ic">🖼️</span>全部照片</div>
+  <div id="libNav"></div>
   <div class="nav" data-view="recent"><span class="ic">🕒</span>最近添加</div>
   <div class="nav" data-view="favorites"><span class="ic">⭐</span>收藏<span class="n" id="favN"></span></div>
   <div class="nav" data-view="ontheday"><span class="ic">📅</span>那年今日</div>
@@ -157,12 +172,30 @@ aside{width:var(--side);background:var(--card);border-right:1px solid #e5e7eb;pa
     <button id="lbClose">关闭 (Esc)</button>
   </div>
 </div>
+<div id="fsModal">
+  <div class="fsbox">
+    <div style="padding:16px 20px;border-bottom:1px solid #eef2f7;display:flex;align-items:center;gap:10px">
+      <b style="font-size:15px">添加文件夹到照片库</b>
+      <span style="font-size:12px;color:var(--sub)">浏览并进入目标文件夹，然后点「添加此文件夹」</span>
+      <button class="btn ghost" style="margin-left:auto;font-size:12px" onclick="closeFs()">关闭</button>
+    </div>
+    <div id="fsPath" style="padding:12px 20px 6px;font-size:13px;word-break:break-all"></div>
+    <div id="fsQuick" style="padding:0 20px"></div>
+    <div id="fsList" style="flex:1;overflow:auto;padding:6px 12px 12px"></div>
+    <div style="padding:12px 20px;border-top:1px solid #eef2f7;display:flex;gap:10px;align-items:center">
+      <span id="fsHint" style="font-size:12px;color:var(--sub)"></span>
+      <button class="btn ghost" style="margin-left:auto" onclick="fsUp()">↑ 上一级</button>
+      <button class="btn ghost" onclick="fsHome()">盘符</button>
+      <button class="btn" onclick="fsAddCurrent()">添加此文件夹</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
 const $ = s => document.querySelector(s);
 let view='timeline', items=[], cur=-1, curPhoto=null, slideTimer=null, _lbList=null;
-let albumsCache=[];
+let albumsCache=[], libsCache=[], scopeLib=null;
 
 async function api(p, opt){ const r=await fetch(p, opt); if(!r.ok) throw new Error(await r.text()); return r.json(); }
 function fmtDate(t){ return t ? t.slice(0,10) : '未知日期'; }
@@ -185,6 +218,7 @@ async function pollStatus(){
     $('#trashN').textContent = s.trash || '';
     $('#cityN').textContent = (s.geo&&s.geo.installed) ? (s.geo.cities||'') : '';
     $('#ver').textContent = 'v' + (s.version || '');
+    if(s.libraries) renderLibNav(s.libraries);
     try{ const td=await api('/api/tasks'); const an=(td.active||[]).length; $('#taskN').textContent=an?`●${an}`:''; }catch(e){}
     let txt2 = '';
     if(s.ocr&&s.ocr.running) txt2 = `⏳ OCR 识别中 ${s.ocr.done}/${s.ocr.total}`;
@@ -192,6 +226,109 @@ async function pollStatus(){
     if(txt2) $('#statusBar').innerHTML = txt2+'<br>'+$('#statusBar').innerHTML;
     if((scan.scanning||s.reembedding||(s.ocr&&s.ocr.running)||(s.geo&&s.geo.running)) && !scanTimer) scanTimer = setTimeout(()=>{scanTimer=null;refresh();pollStatus();}, 3000);
   }catch(e){}
+}
+
+/* ---- 照片库（多文件夹） ---- */
+async function renderLibNav(libs){
+  if(libs) libsCache=libs;
+  else{ try{ const d=await api('/api/libraries'); libsCache=d.libraries||[]; }catch(e){ return; } }
+  $('#libNav').innerHTML = libsCache.map(L=>`
+    <div class="nav lib ${scopeLib===L.id?'active':''}" data-lib="${L.id}" title="${esc(L.path)}" onclick="openLibrary(${L.id})">
+      <span class="ic">📁</span><span class="ln">${esc(L.name)}</span>
+      <span class="n">${L.count}${L.exists?'':' ⚠'}</span>
+    </div>`).join('')
+    + `<div class="nav lib" onclick="openFs()" style="color:var(--accent)"><span class="ic">＋</span>添加文件夹</div>`;
+}
+async function openLibrary(id){
+  const L=libsCache.find(x=>x.id===id)||{name:'文件夹',path:''};
+  scopeLib=id; view='library';
+  document.querySelectorAll('.nav').forEach(n=>n.classList.remove('active'));
+  const el=document.querySelector(`.nav[data-lib="${id}"]`); if(el) el.classList.add('active');
+  items=await api('/api/photos?library='+id+'&limit=2000');
+  $('#title').innerHTML=`📁 ${esc(L.name)} <small style="font-weight:400;color:var(--sub);font-size:12px">${items.length} 项 · ${esc(L.path)}</small>
+    <button class="btn ghost" style="font-size:12px;margin-left:10px" onclick="scanLibrary(${id})">扫描此文件夹</button>`;
+  $('#search').placeholder=`在「${L.name}」中搜索…`;
+  render();
+}
+async function scanLibrary(id){
+  try{
+    const r=await api(`/api/libraries/${id}/scan`,{method:'POST'});
+    toast(r.scanning_started?'开始扫描该文件夹…':'已有扫描在进行中，请稍候');
+  }catch(e){ let m=e.message; try{m=JSON.parse(m).error||m;}catch(_){}; toast('无法扫描：'+m); }
+  pollStatus();
+}
+async function openLibFolder(id){
+  try{ await api(`/api/libraries/${id}/open`,{method:'POST'}); }
+  catch(e){ let m=e.message; try{m=JSON.parse(m).error||m;}catch(_){}; toast('打开失败：'+m); }
+}
+async function removeLibrary(id){
+  const L=libsCache.find(x=>x.id===id);
+  const nm=L?L.name:id;
+  if(!confirm(`从照片库移除「${nm}」？\n\n只删除索引与缩略图，磁盘上的照片文件不会被删除。`)) return;
+  try{
+    const r=await api(`/api/libraries/${id}`,{method:'DELETE'});
+    toast(`已移除「${nm}」，清理索引 ${r.removed_photos} 条`);
+  }catch(e){ let m=e.message; try{m=JSON.parse(m).error||m;}catch(_){}; toast('移除失败：'+m); }
+  scopeLib=null; await renderLibNav(); pollStatus();
+  if(view==='settings') renderSettings(); else if(view==='library') setView('timeline');
+}
+/* ---- 文件夹浏览器（应用内，可连续添加多个） ---- */
+let fsCur=null, fsAdded=[];
+function openFs(){ $('#fsModal').classList.add('on'); fsHome(); }
+function closeFs(){ $('#fsModal').classList.remove('on'); }
+async function fsHome(){
+  fsCur=null; window._fsParent=null;
+  let r;
+  try{ r=await api('/api/fs/roots'); }catch(e){ toast('读取磁盘列表失败：'+_libErr(e)); return; }
+  fsAdded=r.roots? (r.added||[]) : [];
+  $('#fsPath').innerHTML='选择一个位置开始浏览';
+  $('#fsQuick').innerHTML = (r.roots||[]).map(d=>`<span class="fsdrive" data-p="${esc(d.path)}">💾 ${esc(d.label)}${d.total_gb?` <span style="color:var(--sub)">${d.free_gb}/${d.total_gb} GB</span>`:''}</span>`).join('')
+    + (r.quick||[]).map(q=>`<span class="fsdrive" data-p="${esc(q.path)}">⭐ ${esc(q.label)}</span>`).join('');
+  $('#fsQuick').querySelectorAll('[data-p]').forEach(el=>el.onclick=()=>fsGo(el.dataset.p));
+  $('#fsList').innerHTML='<div style="color:var(--sub);font-size:13px;padding:16px">点上面的盘符或常用位置，逐层进入要加入照片库的文件夹。</div>';
+  $('#fsHint').textContent='';
+}
+async function fsGo(path){
+  let d;
+  try{ d=await api('/api/fs/list?path='+encodeURIComponent(path)); }
+  catch(e){ toast('无法打开：'+_libErr(e)); return; }
+  fsCur=d.path; fsAdded=d.added||[]; window._fsParent=d.parent||'';
+  $('#fsPath').innerHTML=`当前：<b>${esc(d.path)}</b>`;
+  $('#fsQuick').innerHTML='';
+  const added=new Set((fsAdded||[]).map(p=>p.toLowerCase()));
+  const rows=(d.dirs||[]).map(x=>{
+    const isAdded=added.has(x.path.toLowerCase());
+    return `<div class="fsrow" data-p="${esc(x.path)}"><span>📁</span><span class="nm">${esc(x.name)} ${isAdded?'<span class="tag">已在库中</span>':''}</span></div>`;
+  }).join('');
+  $('#fsList').innerHTML = (d.dirs&&d.dirs.length) ? rows
+    : '<div style="color:var(--sub);font-size:13px;padding:16px">这个文件夹里没有子文件夹，可以直接点「添加此文件夹」。</div>';
+  $('#fsList').querySelectorAll('[data-p]').forEach(el=>el.onclick=()=>fsGo(el.dataset.p));
+  $('#fsHint').innerHTML = added.has(d.path.toLowerCase())
+    ? '该文件夹已在照片库中'
+    : '将扫描其中所有图片与视频';
+}
+function fsUp(){ if(window._fsParent) fsGo(window._fsParent); else fsHome(); }
+async function fsAddCurrent(){
+  if(!fsCur){ toast('请先进入一个文件夹'); return; }
+  await addLibraryPath(fsCur, true);
+  fsGo(fsCur);
+}
+function _libErr(e){
+  let m=e.message||String(e); try{ m=JSON.parse(m).error||m; }catch(_){}
+  return m;
+}
+async function addLibraryManual(){
+  const p=prompt('输入文件夹完整路径（可粘贴），例如 D:\\照片\\2024：');
+  if(!p) return;
+  await addLibraryPath(p.trim());
+}
+async function addLibraryPath(p, keepFs){
+  try{
+    const r=await api('/api/libraries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p,scan:true})});
+    toast('已添加：'+(r.library?r.library.path:p)+(r.scanning_started?'，正在扫描…':''));
+  }catch(e){ toast('添加失败：'+_libErr(e)); return; }
+  await renderLibNav(); pollStatus();
+  if(view==='settings') renderSettings();
 }
 
 /* ---- 渲染 ---- */
@@ -219,8 +356,9 @@ function setList(list){ items=list; }
 
 async function render(){
   const C=$('#content');
+  if(view==='library'){ C.innerHTML=gridHtml(items); return; }
   if(['timeline','recent','favorites','search'].includes(view)){
-    setTitle(view==='recent'?'最近添加':view==='favorites'?'收藏':view==='search'?'搜索结果':'图库');
+    setTitle(view==='recent'?'最近添加':view==='favorites'?'收藏':view==='search'?'搜索结果':'全部照片');
     C.innerHTML=gridHtml(items); return;
   }
   if(view==='ontheday'){
@@ -697,12 +835,34 @@ async function renderSettings(){
     : `<div class="row"><label>城市边界</label><span>❌ 未安装（约 15 MB，点亮的城市功能）</span>
         <button class="btn" onclick="geoInstall()">安装</button></div>
        ${s.geo.error?`<div class="row" style="color:#dc2626">出错：${esc(s.geo.error)}</div>`:''}`;
+  const libs = s.libraries||[];
+  const libRows = libs.length ? libs.map(L=>`
+    <div class="librow">
+      <div class="meta">
+        <div class="nm">📁 ${esc(L.name)} ${L.exists?'':'<span style="color:#dc2626;font-size:12px;font-weight:400">（目录不存在或未接入）</span>'}</div>
+        <div class="pt">${esc(L.path)}</div>
+        <div class="pt">${L.count} 张 · 添加于 ${esc((L.added_at||'').slice(0,10))}${L.scanned_at?' · 上次扫描 '+esc(L.scanned_at):' · 尚未扫描'}</div>
+      </div>
+      <button class="btn ghost" onclick="scanLibrary(${L.id})">扫描</button>
+      <button class="btn ghost" onclick="openLibrary(${L.id})">检索</button>
+      <button class="btn ghost" onclick="openLibFolder(${L.id})">打开</button>
+      <button class="btn red" onclick="removeLibrary(${L.id})">移除</button>
+    </div>`).join('')
+    : '<div class="empty" style="padding:22px 0">还没有添加文件夹，点上方「添加文件夹…」开始。</div>';
   $('#content').innerHTML=`
-    <div class="panel"><h3>照片库</h3>
-      <div class="row"><label>当前目录</label><input type="text" id="libPath" value="${esc(s.library)}"><button class="btn" onclick="saveLib()">保存并扫描</button></div>
-      <div class="row"><label>操作</label><button class="btn ghost" onclick="doScan()">重新扫描</button>
-      <button class="btn ghost" onclick="doForceScan()">强制重建索引</button>
-      <button class="btn ghost" onclick="doRecluster()">重新聚类人脸</button></div>
+    <div class="panel"><h3>照片库 <small style="font-weight:400;color:var(--sub);font-size:12px">共 ${libs.length} 个文件夹 · ${libs.reduce((a,L)=>a+(L.count||0),0)} 张</small></h3>
+      <div class="row" style="margin-bottom:12px">
+        <button class="btn" onclick="openFs()">＋ 添加文件夹…</button>
+        <button class="btn ghost" onclick="addLibraryManual()">手动输入路径</button>
+        <button class="btn ghost" onclick="doScan()">扫描全部</button>
+        <button class="btn ghost" onclick="doForceScan()">强制重建索引</button>
+        <button class="btn ghost" onclick="doRecluster()">重新聚类人脸</button>
+      </div>
+      <div style="font-size:12px;color:var(--sub);margin-bottom:12px;line-height:1.8">
+        每添加一个文件夹就是一个独立的库：<b>单独扫描、单独检索、单独移除</b>，互不影响。添加一个后可继续点「添加文件夹…」加更多。<br>
+        「移除」只清理索引与缩略图，磁盘上的照片文件不会被删除（要删文件请在大图页面用回收站）。
+      </div>
+      ${libRows}
     </div>
     <div class="panel"><h3>网络</h3>
       <div class="row"><label>局域网访问</label>
@@ -731,14 +891,11 @@ async function saveDsKey(){
 }
 async function ocrBatch(){ const r=await api('/api/ocr/batch',{method:'POST'}); toast(r.ok?'开始批量识别…':'批量识别已在进行中'); setTimeout(pollStatus,1000); }
 async function ocrStop(){ await api('/api/ocr/batch/stop',{method:'POST'}); toast('已请求停止'); }
-async function saveLib(){
-  const p=$('#libPath').value.trim();
-  if(!p) return;
-  try{ await api('/api/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:p})}); toast('已保存，开始扫描'); }
-  catch(e){ toast('保存失败：'+e.message); }
+async function doScan(){
+  try{ const r=await api('/api/scan',{method:'POST'}); toast(r.scanning_started?'开始扫描全部文件夹…':'已有扫描在进行中'); }
+  catch(e){ toast('无法扫描：'+_libErr(e)); }
   pollStatus();
 }
-async function doScan(){ await api('/api/scan',{method:'POST'}); toast('开始扫描'); pollStatus(); }
 async function doForceScan(){ if(!confirm('强制重建索引？（人脸聚类与查重数据将重新计算，照片文件不受影响）')) return; await api('/api/scan?force=true',{method:'POST'}); toast('开始重建'); pollStatus(); }
 async function doRecluster(){ await api('/api/recluster',{method:'POST'}); toast('已重新聚类'); refresh(); }
 async function saveLan(){
@@ -836,15 +993,18 @@ document.addEventListener('keydown',e=>{
 $('#search').addEventListener('keydown', async e=>{
   if(e.key!=='Enter') return;
   const q=e.target.value.trim();
+  const lib=scopeLib;
+  const libQ = lib?`&library=${lib}`:'';
+  const libName = lib ? (libsCache.find(x=>x.id===lib)||{}).name : null;
   document.querySelectorAll('.nav').forEach(n=>n.classList.remove('active'));
   view='search';
-  if(!q){ items=await api('/api/photos?limit=500'); render(); return; }
-  const text=await api('/api/search?q='+encodeURIComponent(q));
+  if(!q){ items=await api('/api/photos?limit=500'+libQ); render(); return; }
+  const text=await api('/api/search?q='+encodeURIComponent(q)+libQ);
   window._lastSearch=text;
   let semHtml='';
   let semCount=0;
   try{
-    const semr=await api('/api/semantic?q='+encodeURIComponent(q));
+    const semr=await api('/api/semantic?q='+encodeURIComponent(q)+libQ);
     if(semr.length){ semCount=semr.length; window._semResult=semr; }
   }catch(err){
     try{ const j=JSON.parse(err.message||'{}'); if(j.need_install) semHtml=`<div class="empty">💡 安装语义模型后可用中文以文搜图（设置 → AI 模型 → 安装）</div>`; }catch(_){}
@@ -852,7 +1012,8 @@ $('#search').addEventListener('keydown', async e=>{
   items=text;
   const saveBtn = (text.length||semCount)
     ? `<button class="btn ghost" style="font-size:12px;margin-left:10px" onclick="saveSearchAlbum('${esc(q).replace(/'/g,"\\'")}')">💾 存为智能相册</button>` : '';
-  $('#title').innerHTML=`搜索「${esc(q)}」 ${saveBtn}`;
+  const scopeTxt = libName?` <small style="font-weight:400;font-size:12px;color:var(--sub)">范围：📁 ${esc(libName)}</small>`:'';
+  $('#title').innerHTML=`搜索「${esc(q)}」${scopeTxt} ${saveBtn}`;
   $('#content').innerHTML =
     `<div class="day">文件名 / 日期 / 相机匹配（${text.length}）</div>` + (text.length?gridHtml(text):'<div class="empty">无直接匹配</div>')
     + semHtml;
@@ -873,7 +1034,8 @@ async function saveSearchAlbum(q){
 
 /* ---- 导航 ---- */
 async function setView(v){
-  view=v; document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active', n.dataset.view===v));
+  view=v; scopeLib=null; $('#search').placeholder='搜文件/日期/相机，或中文语义搜索…';
+  document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active', n.dataset.view===v));
   if(['timeline','recent','favorites'].includes(v)){
     const q=v==='recent'?'/api/photos?recent=1&limit=500':v==='favorites'?'/api/photos?favorite=1&limit=500':'/api/photos?limit=500';
     items=await api(q);
@@ -886,7 +1048,7 @@ function refresh(){
   if(['timeline','recent','favorites'].includes(view)) setView(view); else render();
   pollStatus();
 }
-setView('timeline'); pollStatus(); refreshAlbumSelect();
+setView((location.hash||'').replace('#','')||'timeline'); pollStatus(); refreshAlbumSelect();
 setInterval(pollStatus, 15000);
 </script>
 </body>
