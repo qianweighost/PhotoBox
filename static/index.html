@@ -827,7 +827,7 @@ async function renderSettings(){
       ${m.installed?`<div class="row"><label>重建索引</label><button class="btn ghost" onclick="semReembed()">为已有照片补算向量/标签</button></div>`:''}`;
   const ocrStatus = s.ocr.running
     ? `<span>⏳ 批量识别中 ${s.ocr.done}/${s.ocr.total}</span><button class="btn red" onclick="ocrStop()">停止</button>`
-    : `<span>${s.ocr.available?'✅ 就绪':'❌ 不可用（'+esc(s.ocr.error||'缺少组件')+'）'}</span>
+    : `<span>${s.ocr.available?'✅ 就绪':(s.ocr.error?'❌ 不可用（'+esc(s.ocr.error)+'）':'⏳ 待加载（点下面按钮即用，首次加载约 10 秒）')}</span>
        <button class="btn" onclick="ocrBatch()">批量识别全部未识别照片</button>`;
   const geoPanel = s.geo.installed
     ? `<div class="row"><label>城市边界</label><span>✅ 已安装（${s.geo.cities} 城市）</span>
