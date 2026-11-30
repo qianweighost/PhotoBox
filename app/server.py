@@ -15,6 +15,17 @@ from . import config, db, diary, faces, geo, ocr, scanner, sem, tasks
 app = FastAPI(title="PhotoBox", docs_url=None, redoc_url=None)
 
 
+@app.middleware("http")
+async def _no_store_html(request, call_next):
+    """HTML 一律不强缓存：升级后浏览器立刻拿到新界面，不会继续显示旧 UI。"""
+    resp = await call_next(request)
+    if resp.headers.get("content-type", "").startswith("text/html"):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
+    return resp
+
+
 def _clean_photo(d: dict) -> dict:
     """去掉二进制字段（clip_emb/嵌入），避免 JSON 序列化失败。"""
     d.pop("clip_emb", None)

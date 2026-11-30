@@ -56,6 +56,18 @@ def run():
     )
     exe_path = os.path.join(local, "PhotoBox", "PhotoBox.exe")
 
+    # 0. 先结束正在运行的应用，否则 exe/dll 被占用会导致解压失败（升级场景）
+    try:
+        import subprocess
+        import time
+
+        subprocess.run(["taskkill", "/IM", "PhotoBox.exe", "/F"],
+                       capture_output=True, timeout=15)
+        time.sleep(1.2)
+        log("stopped running PhotoBox (if any)")
+    except Exception:
+        log("stop running instance failed:\n" + traceback.format_exc())
+
     # 1. 解压（exclude data 已在打包阶段处理）
     with zipfile.ZipFile(payload) as z:
         z.extractall(local)

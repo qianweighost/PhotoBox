@@ -30,7 +30,9 @@ def create_tray(port: int, on_exit=None):
     """创建托盘图标对象。on_exit 在退出前调用（可选）。"""
     import pystray
 
-    url = f"http://127.0.0.1:{port}/"
+    from . import config
+
+    url = f"http://127.0.0.1:{port}/?v={config.VERSION}"
 
     def open_album(icon=None, item=None):
         try:

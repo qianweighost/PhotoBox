@@ -59,7 +59,8 @@ def _wait_ready(port: int, timeout: float = 30.0) -> bool:
 
 def _open_browser(port: int) -> None:
     try:
-        webbrowser.open(f"http://127.0.0.1:{port}/")
+        # 带版本号查询串：升级后必然绕过浏览器旧缓存，直接拿到新界面
+        webbrowser.open(f"http://127.0.0.1:{port}/?v={config.VERSION}")
     except Exception as e:
         print(f"[warn] open browser failed: {e}")
 
