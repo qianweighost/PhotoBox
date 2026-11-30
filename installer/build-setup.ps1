@@ -56,7 +56,7 @@ SourceFiles=SourceFiles
 [Strings]
 InstallPrompt=
 DisplayLicense=
-FinishMessage=PhotoBox install complete!
+FinishMessage=
 TargetName=$target
 FriendlyName=PhotoBox - Local AI Photo Album for Windows
 AppLaunched=setup_helper.exe

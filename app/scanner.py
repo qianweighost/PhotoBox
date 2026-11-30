@@ -8,7 +8,7 @@ import threading
 
 import numpy as np
 
-from . import config, db, faces, geo, sem, ocr as _ocr  # noqa: F401
+from . import config, db, faces, geo, sem, tasks, ocr as _ocr  # noqa: F401
 
 _Image = None
 _heif_ready = False
@@ -33,6 +33,8 @@ def _get_image():
 _state = {"scanning": False, "progress": "", "cancel": False}
 _lock = threading.Lock()
 _reembeding = {"on": False}
+_task_id = None      # 当前扫描任务 id（任务中心）
+_reembed_task_id = None
 
 
 def state() -> dict:
@@ -44,11 +46,14 @@ def is_scanning() -> bool:
 
 
 def start_scan(library: str) -> bool:
+    global _task_id
     with _lock:
         if _state["scanning"]:
             return False
         _state["scanning"] = True
         _state["cancel"] = False
+        _task_id = tasks.start("scan", f"扫描照片库：{os.path.basename(library) or library}")
+        tasks.event(_task_id, f"库路径：{library}")
     t = threading.Thread(target=_scan, args=(library,), daemon=True)
     t.start()
     return True
@@ -60,9 +65,11 @@ def cancel_scan() -> None:
 
 def start_reembed() -> bool:
     """语义模型就绪后，为缺向量的旧照片补算。"""
+    global _reembed_task_id
     if _reembeding["on"] or is_scanning() or not sem.is_ready():
         return False
     _reembeding["on"] = True
+    _reembed_task_id = tasks.start("reembed", "补算语义向量与场景标签")
     threading.Thread(target=_reembed, daemon=True).start()
     return True
 
@@ -75,16 +82,24 @@ def _reembed() -> None:
             "SELECT id, path FROM photos WHERE clip_emb IS NULL OR tags IS NULL"
         ).fetchall()
         done = 0
+        tasks.update(_reembed_task_id, total=len(rows))
+        tasks.event(_reembed_task_id, f"待补算 {len(rows)} 张")
         for r in rows:
             try:
                 img = _get_image().open(r["path"])
                 _apply_sem(conn, r["id"], img)
-            except Exception:
-                pass
+                tasks.event(_reembed_task_id, f"已补算：{os.path.basename(r['path'])}")
+            except Exception as e:
+                tasks.event(_reembed_task_id, f"跳过 {os.path.basename(r['path'])}：{type(e).__name__}", "warn")
             done += 1
+            tasks.update(_reembed_task_id, done=done, current=os.path.basename(r["path"]))
             if done % 10 == 0:
                 conn.commit()
         conn.commit()
+        tasks.finish(_reembed_task_id, "done")
+    except Exception as e:
+        tasks.finish(_reembed_task_id, "error", f"{type(e).__name__}: {e}")
+        raise
     finally:
         _reembeding["on"] = False
 
@@ -148,11 +163,15 @@ def _scan(library: str) -> None:
         files.sort()
         total = len(files)
         done = 0
+        indexed = skipped = 0
+        tasks.update(_task_id, total=total)
+        tasks.event(_task_id, f"发现 {total} 个媒体文件")
         for path in files:
             if _state["cancel"]:
                 break
             done += 1
             _state["progress"] = f"{done}/{total}"
+            tasks.update(_task_id, done=done, current=os.path.basename(path))
             try:
                 st = os.stat(path)
             except OSError:
@@ -164,11 +183,16 @@ def _scan(library: str) -> None:
                 continue
             try:
                 _index_one(conn, path, st)
+                indexed += 1
+                tasks.event(_task_id, f"已索引：{os.path.basename(path)}")
             except Exception as e:
+                skipped += 1
                 _state["progress"] = f"{done}/{total} (跳过1张: {type(e).__name__})"
+                tasks.event(_task_id, f"跳过 {os.path.basename(path)}：{type(e).__name__}", "warn")
             if done % 5 == 0:
                 conn.commit()
         conn.commit()
+        tasks.event(_task_id, f"索引完成：新增/更新 {indexed} 张，跳过 {skipped} 张，正在聚类人脸…")
         faces.recluster()
         # EXIF 缺失的照片：从文件名解析拍摄时间并回填（V0.3）
         for r in conn.execute(
@@ -191,6 +215,11 @@ def _scan(library: str) -> None:
                         pass
         conn.commit()
         _state["progress"] = f"完成 {done} 张"
+        status = "cancelled" if _state["cancel"] else "done"
+        tasks.finish(_task_id, status)
+    except Exception as e:
+        tasks.finish(_task_id, "error", f"{type(e).__name__}: {e}")
+        raise
     finally:
         _state["scanning"] = False
 

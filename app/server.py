@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, diary, faces, geo, ocr, scanner, sem
+from . import config, db, diary, faces, geo, ocr, scanner, sem, tasks
 
 app = FastAPI(title="PhotoBox", docs_url=None, redoc_url=None)
 
@@ -99,6 +99,29 @@ def status():
         "geo": geo.status(),
         "port": config.PORT,
     }
+
+
+# ---------------- 任务中心 ----------------
+
+@app.get("/api/tasks")
+def task_list(limit: int = 50):
+    """所有任务（最新在前），供任务中心列表。"""
+    return {"tasks": tasks.list_all(limit), "active": tasks.active()}
+
+
+@app.get("/api/tasks/{tid}")
+def task_detail(tid: int):
+    t = tasks.get(tid)
+    if not t:
+        return JSONResponse({"error": "任务不存在"}, status_code=404)
+    return t
+
+
+@app.post("/api/tasks/clear")
+def task_clear():
+    """清空已结束的历史任务（运行中的保留）。"""
+    tasks.clear_finished()
+    return {"ok": True}
 
 
 @app.post("/api/library")

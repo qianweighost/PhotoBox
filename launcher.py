@@ -10,6 +10,13 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
+# 抑制 Windows 系统级错误弹窗（如"程序已停止响应"、DLL 加载失败对话框）
+try:
+    import ctypes
+    ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002 | 0x0004 | 0x0008)  # SEM_* 全部静默
+except Exception:
+    pass
+
 
 def run() -> None:
     try:

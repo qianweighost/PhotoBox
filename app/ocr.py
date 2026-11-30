@@ -5,9 +5,12 @@
 - 识别结果存 photos.ocr_text，接入全局搜索
 """
 import json
+import os
 import threading
 
-from . import config, db
+from . import config, db, tasks
+
+_task_id = None
 
 _state = {
     "on": False,          # 批量任务运行中
@@ -62,6 +65,7 @@ def recognize(img) -> list[dict]:
 
 def start_batch() -> bool:
     """批量识别所有未 OCR 的图片（不含视频）。先加载引擎以尽早暴露可用性。"""
+    global _task_id
     eng = _get_engine()
     if eng is None:
         _state["error"] = _engine_err or "OCR 引擎不可用"
@@ -72,6 +76,8 @@ def start_batch() -> bool:
         _state["on"] = True
         _state["cancel"] = False
         _state["error"] = ""
+        _task_id = tasks.start("ocr", "批量 OCR 文字识别")
+        tasks.event(_task_id, "OCR 引擎已加载")
     threading.Thread(target=_batch, daemon=True).start()
     return True
 
@@ -89,6 +95,9 @@ def _batch() -> None:
         ).fetchall()
         _state["total"] = len(rows)
         _state["done"] = 0
+        found = 0
+        tasks.update(_task_id, total=len(rows))
+        tasks.event(_task_id, f"待识别 {len(rows)} 张图片")
         for r in rows:
             if _state["cancel"]:
                 break
@@ -101,11 +110,20 @@ def _batch() -> None:
                     "UPDATE photos SET ocr_text=? WHERE id=?",
                     (txt or None, r["id"]),
                 )
+                if txt:
+                    found += 1
+                    tasks.event(_task_id, f"识别到文字：{os.path.basename(r['path'])} → {txt[:40].replace(chr(10),' ')}")
             except Exception as e:
                 _state["error"] = f"{type(e).__name__}: {e}"
+                tasks.event(_task_id, f"识别失败 {os.path.basename(r['path'])}：{type(e).__name__}", "error")
             _state["done"] += 1
+            tasks.update(_task_id, done=_state["done"], current=os.path.basename(r["path"]))
             if _state["done"] % 5 == 0:
                 conn.commit()
         conn.commit()
+        tasks.event(_task_id, f"识别完成：{found} 张含文字", "ok")
+        tasks.finish(_task_id, "cancelled" if _state["cancel"] else "done")
+    except Exception as e:
+        tasks.finish(_task_id, "error", f"{type(e).__name__}: {e}")
     finally:
         _state["on"] = False

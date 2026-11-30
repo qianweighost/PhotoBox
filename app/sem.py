@@ -6,7 +6,9 @@ import threading
 
 import numpy as np
 
-from . import config
+from . import config, tasks
+
+_dl_task_id = None
 
 _state = {
     "downloading": False,
@@ -60,6 +62,7 @@ def uninstall() -> bool:
 
 
 def start_install(source: str = None, repo: str = None) -> bool:
+    global _dl_task_id
     if _state["downloading"]:
         return False
     if status()["installed"]:
@@ -67,6 +70,8 @@ def start_install(source: str = None, repo: str = None) -> bool:
     _state["downloading"] = True
     _state["progress"] = 0.0
     _state["error"] = ""
+    _dl_task_id = tasks.start("sem", "下载语义模型（约 2GB）")
+    tasks.event(_dl_task_id, f"下载源：{source or config.SEM_SOURCE_DEFAULT}")
     threading.Thread(
         target=_download, args=(source or config.SEM_SOURCE_DEFAULT, repo or config.SEM_REPO_DEFAULT), daemon=True
     ).start()
@@ -86,6 +91,7 @@ def _get(url: str, dest: str, base_bytes: int, total: int):
             got += len(chunk)
             _state["progress"] = min(0.999, (base_bytes + got) / max(1, total))
             _state["current"] = os.path.basename(dest)
+            tasks.update(_dl_task_id, current=os.path.basename(dest))
 
 
 def _remote_total(source: str, repo: str):
@@ -109,22 +115,29 @@ def _download(source: str, repo: str) -> None:
         files = _remote_total(source, repo)
         total = sum(s for _, s in files) or 1
         done = 0
+        tasks.update(_dl_task_id, total=total)
+        tasks.event(_dl_task_id, f"共 {len(files)} 个文件，约 {total/1048576:.0f} MB")
         for path, size in files:
             out = os.path.join(dest, path.replace("/", os.sep))
             os.makedirs(os.path.dirname(out), exist_ok=True)
             if os.path.exists(out) and abs(os.path.getsize(out) - size) < 2:
                 done += size
                 _state["progress"] = min(0.999, done / total)
+                tasks.update(_dl_task_id, done=done)
                 continue
+            tasks.event(_dl_task_id, f"下载：{path} ({size/1048576:.1f} MB)")
             _get(f"{source}/{repo}/resolve/main/{path}", out, done, total)
             done += size
+            tasks.update(_dl_task_id, done=done)
         _state["progress"] = 1.0
         _state["current"] = "完成"
+        tasks.finish(_dl_task_id, "done")
         global _tok, _vis, _txt, _label_cache
         _tok = _vis = _txt = None
         _label_cache = {}
     except Exception as e:
         _state["error"] = f"{type(e).__name__}: {e}"
+        tasks.finish(_dl_task_id, "error", f"{type(e).__name__}: {e}")
     finally:
         _state["downloading"] = False
 

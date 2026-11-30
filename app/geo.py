@@ -8,10 +8,11 @@ import json
 import os
 import threading
 
-from . import config, db
+from . import config, db, tasks
 
 _state = {"on": False, "progress": "", "error": ""}
 _lock = threading.Lock()
+_task_id = None
 
 GEO_DIR = os.path.join(config.data_dir(), "geo")
 CITIES_JSON = os.path.join(GEO_DIR, "cities.json")
@@ -123,14 +124,17 @@ def _download_blocking() -> None:
     os.makedirs(GEO_DIR, exist_ok=True)
     out = []
     _state["progress"] = "获取省级行政区…"
+    tasks.event(_task_id, "获取省级行政区列表…")
     with urllib.request.urlopen(f"{AREA_V3}/100000_full.json", timeout=30) as r:
         prov = json.load(r)
     feats = [f for f in prov["features"] if str(f["properties"].get("adcode", "")).isdigit()]
     total = len(feats)
+    tasks.update(_task_id, total=total)
     for i, f in enumerate(feats):
         ad = str(f["properties"]["adcode"])
         name = f["properties"]["name"]
         _state["progress"] = f"下载城市边界 {i + 1}/{total}（{name}）"
+        tasks.update(_task_id, done=i + 1, current=name)
         if ad in MUNI:  # 直辖市：省级边界即城市
             rings = _rings_from_geom(f.get("geometry"))
             if rings:
@@ -153,19 +157,24 @@ def _download_blocking() -> None:
     global _cities
     _cities = None  # 失效缓存
     _state["progress"] = f"完成（{len(out)} 个城市）"
+    tasks.event(_task_id, f"完成，共 {len(out)} 个城市", "ok")
 
 
 def start_install() -> bool:
+    global _task_id
     with _lock:
         if _state["on"]:
             return False
         _state["on"] = True
         _state["error"] = ""
+        _task_id = tasks.start("geo", "下载城市边界数据")
     def _run():
         try:
             _download_blocking()
+            tasks.finish(_task_id, "done")
         except Exception as e:
             _state["error"] = f"{type(e).__name__}: {e}"
+            tasks.finish(_task_id, "error", f"{type(e).__name__}: {e}")
         finally:
             _state["on"] = False
     threading.Thread(target=_run, daemon=True).start()
@@ -174,12 +183,14 @@ def start_install() -> bool:
 
 def start_assign() -> bool:
     """为所有带 GPS 的照片重新定位城市（后台）。"""
+    global _task_id
     if not is_ready():
         return False
     if _state["on"]:
         return False
     _state["on"] = True
     _state["error"] = ""
+    _task_id = tasks.start("geo", "按 GPS 定位城市")
     def _run():
         conn = db._connect()
         try:
@@ -187,6 +198,8 @@ def start_assign() -> bool:
                 "SELECT id, lat, lon FROM photos WHERE lat IS NOT NULL AND lon IS NOT NULL"
             ).fetchall()
             _state["progress"] = f"定位 0/{len(rows)}"
+            tasks.update(_task_id, total=len(rows))
+            tasks.event(_task_id, f"待定位 {len(rows)} 张带 GPS 照片")
             n = 0
             for r in rows:
                 res = locate(r["lat"], r["lon"])
@@ -196,13 +209,18 @@ def start_assign() -> bool:
                     (city, prov, r["id"]),
                 )
                 n += 1
+                tasks.update(_task_id, done=n)
                 if n % 20 == 0:
                     _state["progress"] = f"定位 {n}/{len(rows)}"
+                    if city:
+                        tasks.event(_task_id, f"已定位 {n}/{len(rows)}：{city}")
                     conn.commit()
             conn.commit()
             _state["progress"] = f"完成（{len(rows)} 张）"
+            tasks.finish(_task_id, "done")
         except Exception as e:
             _state["error"] = f"{type(e).__name__}: {e}"
+            tasks.finish(_task_id, "error", f"{type(e).__name__}: {e}")
         finally:
             _state["on"] = False
     threading.Thread(target=_run, daemon=True).start()
