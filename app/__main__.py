@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """PhotoBox 入口：python -m app / 打包后 exe。
 
-一键启动：
+一键静默启动：
 - 无命令行窗口（打包时 console=False）；stdout/stderr 重定向到 data/photobox.log
-- 若已有实例在监听，直接打开浏览器并退出（不报错、不占第二个端口）
+- 已有实例在监听 → 直接打开浏览器并退出（不报错、不占第二个端口）
 - 等服务真正就绪再打开浏览器，避免"无法访问"的假死观感
+- 系统托盘常驻：双击/菜单打开相册、重新扫描、退出
 """
 import os
 import socket
@@ -67,7 +68,7 @@ def main() -> None:
     _setup_log()
     port = config.PORT
 
-    # 已有实例：直接复用，秒开浏览器后退出
+    # 已有实例：直接复用，秒开浏览器后退出（托盘仍在旧实例上）
     if _port_open(port):
         _open_browser(port)
         print("[info] existing instance detected, browser opened")
@@ -95,9 +96,20 @@ def main() -> None:
         _open_browser(port)
     else:
         print("[error] server did not become ready in time")
-    # 保持进程存活（守护线程需主线程阻塞）
-    while True:
-        time.sleep(3600)
+
+    # 主线程运行系统托盘（icon.run 阻塞）。托盘失败时回退到休眠保活。
+    try:
+        from .tray import create_tray
+        icon = create_tray(port)
+        print("[info] tray icon started")
+        icon.run()  # 阻塞直到用户点「退出」
+        print("[info] tray exit, stopping")
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        print("[warn] tray unavailable, keeping alive via sleep")
+        while True:
+            time.sleep(3600)
 
 
 if __name__ == "__main__":

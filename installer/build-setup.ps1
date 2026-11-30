@@ -15,34 +15,17 @@ Copy-Item -Path $dist -Destination (Join-Path $stage 'PhotoBox') -Recurse -Force
 $stageData = Join-Path $stage 'PhotoBox\data'
 if (Test-Path $stageData) { Remove-Item -LiteralPath $stageData -Recurse -Force }
 Copy-Item -Path (Join-Path $PSScriptRoot 'uninstall.bat') -Destination (Join-Path $stage 'PhotoBox\uninstall.bat') -Force
+Copy-Item -Path (Join-Path $PSScriptRoot 'photobox.ico') -Destination (Join-Path $stage 'PhotoBox\photobox.ico') -Force
 $payload = Join-Path $stage 'payload.zip'
 Write-Host 'Compressing payload (about 400 MB, this takes a minute)...'
 Compress-Archive -Path (Join-Path $stage 'PhotoBox') -DestinationPath $payload -Force
 Write-Host ("payload.zip: {0} MB" -f [math]::Round((Get-Item $payload).Length / 1MB, 1))
 
-# 2. bootstrap.bat (no admin): extract payload to %LOCALAPPDATA%, shortcut at %LOCALAPPDATA%\PhotoBox\PhotoBox.exe
-$bootstrap = Join-Path $stage 'bootstrap.bat'
-$bootstrapText = @'
-@echo off
-echo Installing PhotoBox - extracting, please wait...
-set "DEST=%LOCALAPPDATA%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath '%~dp0payload.zip' -DestinationPath ([Environment]::GetFolderPath('LocalApplicationData')) -Force"
-if errorlevel 1 ( echo Extract failed. & pause & exit /b 1 )
-if not exist "%DEST%\PhotoBox\PhotoBox.exe" ( echo Install layout error. & pause & exit /b 1 )
-powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([IO.Path]::Combine([Environment]::GetFolderPath('Desktop'),'PhotoBox.lnk')); $s.TargetPath='%DEST%\PhotoBox\PhotoBox.exe'; $s.WorkingDirectory='%DEST%\PhotoBox'; $s.Description='PhotoBox - Local AI Photo Album'; $s.Save()"
-start "" "%DEST%\PhotoBox\PhotoBox.exe"
-echo.
-echo PhotoBox installed! Browser will open at http://127.0.0.1:8686
-echo Uninstall: %DEST%\PhotoBox\uninstall.bat
-timeout /t 6 >nul
-'@
-Set-Content -Path $bootstrap -Value $bootstrapText -Encoding ASCII
-# IExpress/cmd 要求 CRLF 行尾（here-string 内嵌 LF 会导致运行时 AppLaunched 解析失败）
-foreach ($f in @($bootstrap)) {
-    $t = [IO.File]::ReadAllText($f)
-    $t = $t -replace "`r`n", "`n" -replace "`n", "`r`n"
-    [IO.File]::WriteAllText($f, $t, [System.Text.Encoding]::ASCII)
-}
+# 2. 静默安装器：windowed GUI exe（无 cmd 窗口、无 IExpress 参数解析问题）
+#    setup_helper.exe 由 PyInstaller 预先打包，负责解压 payload + 建快捷方式 + 启动应用
+$helper = Join-Path $PSScriptRoot 'dist\setup_helper.exe'
+if (-not (Test-Path $helper)) { throw "missing $helper - run PyInstaller setup_helper.spec first" }
+Copy-Item -Path $helper -Destination (Join-Path $stage 'setup_helper.exe') -Force
 
 # 3. IExpress SED (proven template)
 $target = Join-Path $root 'installer\PhotoBox-Setup.exe'
@@ -76,11 +59,11 @@ DisplayLicense=
 FinishMessage=PhotoBox install complete!
 TargetName=$target
 FriendlyName=PhotoBox - Local AI Photo Album for Windows
-AppLaunched=cmd /c bootstrap.bat
+AppLaunched=setup_helper.exe
 PostInstallCmd=
 AdminQuietInstCmd=
 UserQuietInstCmd=
-FILE0="bootstrap.bat"
+FILE0="setup_helper.exe"
 FILE1="payload.zip"
 [SourceFiles]
 SourceFiles0=$stage\
