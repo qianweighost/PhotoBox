@@ -6,6 +6,7 @@ dist/
 build/
 installer/stage/
 installer/*.exe
+installer/archive-old/
 installer/*.sed
 data/
 *.db
