@@ -17,3 +17,10 @@ __pycache__/
 # 打包配置需入库，保证可复现构建
 !PhotoBox.spec
 !installer/setup_helper.spec
+
+# 构建产物（体积过大，GitHub 拒收 >100MB 文件）
+build/
+build-onefile/
+dist/
+dist-onefile/
+*.pkg

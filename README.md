@@ -2,7 +2,7 @@
 
 **本地优先的原生 Windows AI 相册 —— 无 Docker、无账号、无云端。**
 
-> v0.3.2 · 模型内置、数据全留在本机，主打「飞牛相册式」的整理体验 + TrailSnap 式旅行记录。
+> v0.4.0 · 模型内置 · 单文件版、数据全留在本机，主打「飞牛相册式」的整理体验 + TrailSnap 式旅行记录。
 
 ## 特性（v0.3）
 
@@ -83,7 +83,9 @@ installer/         打包脚本（build-setup.ps1 → PhotoBox-Setup-vx.y.exe）
 python -m app    # 浏览器自动打开 http://127.0.0.1:8686
 ```
 
-安装包：双击 `PhotoBox-Setup-v0.3.2.exe`（免管理员，装到 `%LOCALAPPDATA%\PhotoBox`）。
+**单文件版（推荐）**：双击 `PhotoBox-v0.4.exe` 即可运行，免安装；数据统一存放在 `%LOCALAPPDATA%\PhotoBox\data`（与安装版共用，索引/缩略图自动复用）。
+
+安装版：双击 `PhotoBox-Setup-v0.4.exe`（免管理员，装到 `%LOCALAPPDATA%\PhotoBox`）。
 
 ## 语义模型（可选）
 

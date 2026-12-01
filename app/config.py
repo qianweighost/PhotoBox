@@ -16,12 +16,19 @@ def app_root() -> str:
 
 
 def data_dir() -> str:
-    """运行时数据目录（数据库、缩略图、可选模型）。优先环境变量，其次 exe 旁 data/。"""
+    """运行时数据目录（数据库、缩略图、可选模型）。
+
+    优先级：PHOTOBOX_DATA 环境变量 > 打包后 %LOCALAPPDATA%/PhotoBox/data
+    （单文件版 exe 放哪都复用同一份用户数据）> 开发时项目内 data/。
+    """
     d = os.environ.get("PHOTOBOX_DATA")
     if d:
         os.makedirs(d, exist_ok=True)
         return d
-    d = os.path.join(app_root(), "data")
+    if is_frozen():
+        d = os.path.join(os.environ.get("LOCALAPPDATA", app_root()), "PhotoBox", "data")
+    else:
+        d = os.path.join(app_root(), "data")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -58,7 +65,7 @@ def ffmpeg_path() -> str:
         return "ffmpeg"
 
 
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 
 HOST = os.environ.get("PHOTOBOX_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PHOTOBOX_PORT", "8686"))
